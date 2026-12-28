@@ -1,0 +1,293 @@
+@import 'tailwindcss';
+@import '$kit/tailwind.css';
+
+/* The kit Button has a variant class named "outline"; keep Tailwind from turning it into outline-style: solid. */
+@source not inline('outline');
+
+/* Blue-Box MDT visual language: solid flat navy, zero glass blur, crisp 1px hairlines,
+   compact 6px/4px corners, calm desaturated status tones. */
+:root {
+    --font: 'Segoe UI', system-ui, 'Plus Jakarta Sans', sans-serif;
+    --font-display: var(--font);
+
+    --page: #101821;
+    --rail: #0d141c;
+    --card: #192531;
+    --card-hover: #243647;
+    --well: #111b25;
+    --well-hover: #1c2b39;
+    --pop: #20303f;
+    --line: #304050;
+    --chosen: #294964;
+
+    /* Map kit tokens onto the MDT palette so Panel, Button, Tabs, Input, Console and Admin match. */
+    --text: #e7edf3;
+    --text-muted: #b1bfce;
+    --text-dim: #93a6ba;
+    --dark-0: #d6e0ea;
+    --dark-2: #c5d2e0;
+    --dark-5: #2a3c4e;
+    --dark-6: var(--pop);
+    --dark-7: var(--well);
+    --dark-8: var(--well);
+    --dark-9: var(--rail);
+
+    --surface: var(--card);
+    --surface-hover: var(--card-hover);
+    --surface-active: var(--chosen);
+    --surface-shadow: none;
+    --window: var(--page);
+    --window-flat: var(--page);
+    --glass: var(--page);
+    --blur: none;
+
+    --frame: 0 12px 32px rgb(0 0 0 / 0.45), inset 0 0 0 1px var(--line);
+    --frame-sm: 0 8px 20px rgb(0 0 0 / 0.4), inset 0 0 0 1px var(--line);
+    --inset: inset 0 0 0 1px var(--line);
+    --caption: var(--rail);
+    --select: var(--accent-light);
+    --select-bar: var(--chosen);
+    --border: var(--line);
+    --border-strong: #455a6e;
+    --radius: 6px;
+    --radius-sm: 4px;
+
+    /* MDT status tones. */
+    --tone-green: #80c9ab;
+    --tone-amber: #e5b87c;
+    --tone-red: #ed9292;
+    --tone-blue: #91badf;
+    --tone-grey: var(--text-dim);
+    --red-dark: #8f3e49;
+}
+
+select {
+    background: var(--well);
+    border-radius: var(--radius-sm);
+    padding: 0 8px;
+    height: 30px;
+    color: var(--text);
+}
+
+textarea {
+    background: var(--well);
+    border-radius: var(--radius-sm);
+    padding: 8px;
+    color: var(--text);
+    resize: none;
+}
+
+/* MDT flat form controls: dark well = editable, 1px hairline border, crisp focus ring. */
+@layer components {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
+    select,
+    textarea {
+        border: 0;
+        border-radius: var(--radius-sm);
+        background-color: var(--well);
+        color: var(--text);
+        box-shadow: inset 0 0 0 1px var(--line);
+        outline: none;
+        caret-color: var(--accent-light);
+        transition: box-shadow 140ms var(--ease), background-color 140ms var(--ease);
+    }
+
+    :is(input, select, textarea):hover:not(:focus, :disabled) {
+        box-shadow: inset 0 0 0 1px var(--border-strong);
+    }
+
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):focus,
+    select:focus,
+    textarea:focus {
+        background-color: var(--well);
+        box-shadow: inset 0 0 0 1px var(--accent-light), 0 0 0 3px var(--accent-25);
+    }
+
+    input::placeholder,
+    textarea::placeholder {
+        color: var(--text-dim);
+    }
+
+    input[type='checkbox'],
+    input[type='radio'],
+    input[type='range'] {
+        accent-color: var(--accent);
+    }
+
+    option {
+        background: var(--pop);
+        color: var(--text);
+    }
+
+    .bg-surface {
+        background: var(--card);
+        box-shadow: var(--inset);
+    }
+
+    th {
+        font-family: var(--font);
+        font-weight: 600;
+        letter-spacing: 0.02em;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--accent-light);
+        outline-offset: -2px;
+    }
+}
+
+/* Kit button overrides to match MDT flat buttons. */
+main .btn.filled {
+    background: var(--accent);
+    color: #fff;
+}
+main .btn.filled:hover:not(:disabled) {
+    background: var(--accent-hover);
+}
+main .btn.subtle,
+main .btn.outline {
+    background: var(--dark-5);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+main .btn.subtle:hover:not(:disabled),
+main .btn.outline:hover:not(:disabled) {
+    background: var(--chosen);
+}
+main .btn.danger {
+    background: var(--dark-5);
+    color: var(--tone-red);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+main .btn.danger:hover:not(:disabled) {
+    background: var(--red-dark);
+    color: #fff;
+}
+
+/* MDT flat panel container for docked HUD widgets. */
+.mdt-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--page);
+    border-radius: var(--radius);
+    box-shadow: var(--frame);
+    overflow: hidden;
+    color: var(--text);
+}
+
+.mdt-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    background: var(--rail);
+    border-bottom: 1px solid var(--line);
+    flex: none;
+}
+
+.mdt-head-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text);
+    line-height: 1.1;
+}
+
+.mdt-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    flex: none;
+}
+.mdt-divider::before,
+.mdt-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+}
+
+/* Tone pill / badge matching MDT palette (dark tinted fill + crisp tone text). */
+.code-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    font: 700 11px/17px var(--font-mono);
+    white-space: nowrap;
+    background: color-mix(in srgb, var(--tone, var(--tone-blue)) 22%, var(--well));
+    color: var(--tone, var(--tone-blue));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone, var(--tone-blue)) 45%, transparent);
+}
+
+/* Layout dimensions. */
+main { --side: clamp(340px, 22vw, 405px); --queue: clamp(360px, 23.5vw, 430px); }
+.text-xs { font-size: 12px; line-height: 1.4; }
+.text-sm { font-size: 13px; line-height: 1.45; }
+button, label, input, textarea, select, fieldset, section, article { min-width: 0; }
+input, textarea, select { max-width: 100%; }
+textarea, select { width: 100%; }
+p, h1, h2, h3, td, article { overflow-wrap: anywhere; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent-light); outline-offset: -2px; }
+.btn { white-space: nowrap; flex-shrink: 0; }
+.panel .titles { overflow-wrap: anywhere; }
+.panel .titles > p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel > .body { min-width: 0; }
+.panel > .body > :not(.scroll) { flex-shrink: 0; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.scroll > * { flex-shrink: 0; }
+.stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.line > svg { flex: none; }
+.spread { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.caption { font: 600 11px/1.35 var(--font); letter-spacing: .04em; text-transform: uppercase; color: var(--text-dim); }
+.num { font: 600 12px/1.35 var(--font-mono); white-space: nowrap; }
+.sub { color: var(--text-dim); font-size: 12px; line-height: 1.4; }
+.title { font: 700 16px/1.3 var(--font); color: var(--text); }
+.section-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.sep { border-top: 1px solid var(--line); padding-top: 10px; }
+.empty { color: var(--text-dim); text-align: center; padding: 24px 12px; font-size: 12.5px; line-height: 1.55; }
+.empty strong { display: block; font-size: 14px; color: var(--text); margin-bottom: 3px; }
+.tool { display: inline-grid; place-items: center; width: 28px; height: 28px; color: var(--text-muted); border-radius: var(--radius-sm); flex: none; }
+.tool:hover, .tool.current { background: var(--card-hover); color: var(--text); }
+.inline-action { color: var(--tone-blue); font-weight: 600; font-size: 12px; }
+.inline-action:hover { text-decoration: underline; }
+.inset-box { padding: 10px; border-radius: var(--radius-sm); background: var(--well); box-shadow: var(--inset); }
+.badge { font: 700 11.5px/18px var(--font-mono); display: inline-block; white-space: nowrap; padding: 0 6px; color: var(--tone, var(--text)); background: color-mix(in srgb, var(--tone, var(--tone-blue)) 22%, var(--well)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone, var(--tone-blue)) 45%, transparent); border-radius: var(--radius-sm); }
+.error { color: var(--tone-red); font-size: 12.5px; }
+.amber { color: var(--tone-amber); }
+.muted { color: var(--text-dim); }
+.tone { color: var(--tone); }
+.sheet { display: flex; flex-direction: column; gap: 10px; background: var(--card); box-shadow: var(--inset); padding: 10px; border-radius: var(--radius-sm); }
+.sheet label:not(.field) { display: flex; flex-direction: column; gap: 5px; }
+.pairs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.data { width: 100%; border-collapse: separate; border-spacing: 0 2px; font-size: 13px; }
+.data th { text-align: left; color: var(--text-dim); font-weight: 600; font-size: 12px; padding: 8px 10px; background: var(--rail); position: sticky; top: 0; z-index: 1; }
+.data td { padding: 10px; background: var(--card); }
+.data tr:hover td { background: var(--card-hover); }
+.data tr.current td { background: var(--chosen); }
+.data td:first-child { border-radius: 4px 0 0 4px; }
+.data td:last-child { border-radius: 0 4px 4px 0; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+::-webkit-scrollbar-track { background: transparent; }
+
+@media (max-height: 850px) {
+    .panel > header { padding: 10px 12px; }
+    .panel > .body { padding: 10px 12px; gap: 8px; }
+    .panel > footer { padding: 8px 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+}
