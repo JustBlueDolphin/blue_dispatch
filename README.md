@@ -4,6 +4,28 @@
 
 A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and Dispatchers on Qbox. Built with the same flat navy visual style as [`blue_mdt`](https://github.com/JustBlueDolphin/blue_mdt).
 
+[Download blue_dispatch.zip](https://github.com/JustBlueDolphin/blue_dispatch/releases/latest/download/blue_dispatch.zip) · [Installation](#installation) · [Controls & commands](#controls--commands) · [NUI & Server Contract](docs/CONTRACT.md)
+
+## Preview
+
+### Interactive Walkthrough
+
+![blue_dispatch walkthrough showing the 4-panel HUD, inline call dropdowns, right-click context menus, patrol unit groups, radio tuning, and the CAD console](docs/images/demo.webp)
+
+### Screenshots
+
+**4-Panel Field HUD (`F9` / `F10`)** — Active calls feed, front/rear Plate Scanner, Radio Channels, and Available Units with Patrol Unit Groups:
+
+![4-panel MDT-styled field HUD](docs/images/field-hud.png)
+
+**Inline Call Dropdown & Right-Click Context Menus** — Open any call inline while scrolling the rest of the feed, and right-click calls, units, radio channels, or the plate scanner for fast actions:
+
+![Inline call dropdown and right-click context menu](docs/images/context-menu-groups.png)
+
+**Full-Screen CAD Console (`/cad`)** — Live pan/zoom Los Santos map, unit & call markers, drag-and-drop unit assignment, history, wanted/BOLO board, and shift stats:
+
+![Full-screen CAD console with live map](docs/images/cad-console.png)
+
 ## Highlights
 
 - **4-panel field HUD (`F9` / `F10`)**:
