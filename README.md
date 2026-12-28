@@ -8,9 +8,11 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 ## Preview
 
-### Interactive Walkthrough
+### Video Showcase (1080p @ 30fps)
 
 ![blue_dispatch walkthrough showing the 4-panel HUD, inline call dropdowns, right-click context menus, patrol unit groups, radio tuning, and the CAD console](docs/images/demo.webp)
+
+> **Full 1080p MP4 video:** [Watch / download `blue_dispatch_promo.mp4`](https://github.com/JustBlueDolphin/blue_dispatch/releases/download/v2.0.0/blue_dispatch_promo.mp4) (27s, 1920×1080 @ 30fps, edited & rendered in DaVinci Resolve).
 
 ### Screenshots
 
