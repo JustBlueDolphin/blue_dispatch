@@ -1,7 +1,26 @@
+<script module>
+    // Both the menu and the drawer describe the people affected by the same server action.
+    export function patrol(board, call, citizenid) {
+        const list = board.units.list
+        const group = list.find(u => u.citizenid === citizenid)?.group
+        const members = group ? list.filter(u => u.group === group) : list.filter(u => u.citizenid === citizenid)
+        const assigned = new Set(call.units.map(u => u.citizenid))
+        const attached = members.filter(u => assigned.has(u.citizenid))
+        return {
+            attachCount: members.filter(u => u.status !== 'out' && !assigned.has(u.citizenid)).length,
+            detachCount: attached.length,
+            transporting: call.transportUnit === citizenid || attached.some(u => u.citizenid === call.transportUnit),
+            signature: JSON.stringify(members.map(u => [u.citizenid, u.group, u.status === 'out', assigned.has(u.citizenid)])),
+        }
+    }
+</script>
+
 <script>
     import { board, clock, choose, assign } from '../lib/store.svelte.js'
     import { openMenu, requestCallMode } from '../lib/menu.svelte.js'
     import { act } from '../lib/nui.js'
+    import { say } from '../lib/toast.svelte.js'
+    import { sendBackup } from './Backup.svelte'
     import { ago, family, locationLabel, PRIORITY_TONE, SERVICE_LABEL, time } from '../lib/format.js'
     import Icon from '../lib/Icon.svelte'
 
@@ -11,23 +30,26 @@
     const active = $derived(board.selected === call.id)
     const handover = $derived(board.me.service === 'hospital' && call.handover)
 
-    // Derive rail tone & short vertical tag matching reference (CODE 4 / CODE 3 / 10-77 / P1)
+    const unread = $derived((call.callerUpdates || []).filter(entry => entry.seq > (board.seenCallerUpdates[call.id] || 0)).length)
     const allOnScene = $derived(call.units.length > 0 && call.units.every(u => u.arrived))
     const rail = $derived.by(() => {
         if (call.backup === 'code3') return { tone: 'red', label: 'CODE 3' }
         if (call.backup === 'code2') return { tone: 'amber', label: 'CODE 2' }
-        if (allOnScene) return { tone: 'green', label: 'CODE 4' }
+        if (call.cleared) return { tone: 'green', label: 'CODE 4' }
+        if (call.priority === 1) return { tone: 'red', label: 'P1' }
+        if (allOnScene) return { tone: 'blue', label: '10-97' }
         if (call.units.length) return { tone: 'amber', label: '10-77' }
-        return { tone: PRIORITY_TONE[call.priority] || 'blue', label: call.priority === 1 ? 'P1' : '' }
+        return { tone: PRIORITY_TONE[call.priority] || 'blue', label: '' }
     })
 
-    // Primary radio channel of attached units (if any)
+    // Never present a shared incident as having one channel when the crew is split.
     const callChannel = $derived.by(() => {
+        const channels = new Set()
         for (const a of call.units) {
             const u = board.units.list.find(x => x.citizenid === a.citizenid)
-            if (u?.channel) return u.channel
+            if (u?.channel && u.calls[0] === call.id) channels.add(u.channel)
         }
-        return 0
+        return channels.size === 1 ? [...channels][0] : 0
     })
 
     function unitIcon(u) {
@@ -44,17 +66,34 @@
         if (cid && board.me.canAssign) assign(call.id, cid)
     }
 
-    function openCallMode(mode) {
-        if (board.selected !== call.id) choose(call.id)
-        requestCallMode(call.id, mode)
-    }
-
     function onContext(event) {
         const me = board.me
-        const id = call.id
-        const groupSize = me?.group ? board.units.list.filter(u => u.group === me.group).length : 1
-        const canBack = call.mine || me.canAssign || call.follows === me.citizenid
+        const { id, mine, backup, cleared, transportUnit, follows, shared, revision, callerNumber } = call
+        const plate = call.vehicle?.plate
+        const crew = patrol(board, call, me.citizenid)
+        const groupSize = mine ? crew.detachCount : crew.attachCount
+        const own = call.ownDistress || follows === me.citizenid
+        const canBack = mine || me.canAssign || own
+        const canClear = !['panic', 'backup'].includes(call.origin) || own || call.canEdit
+        const emergency = backup === 'code3' || call.origin === 'panic'
         const others = board.calls.filter(c => c.id !== id && c.canEdit && c.service === call.service)
+        function openCallMode(mode) {
+            if (board.selected !== id) choose(id)
+            requestCallMode(id, mode)
+        }
+        // Menu labels are snapshots. A partner may have changed the call before the click.
+        function guard(action, valid = () => true) {
+            return () => {
+                const current = board.calls.find(c => c.id === id)
+                if (!current || board.me?.citizenid !== me.citizenid || !valid(current)) {
+                    say('Call #' + id + ' changed. Reopen its menu.', true)
+                    return
+                }
+                action()
+            }
+        }
+        const requestBackup = level => guard(() => sendBackup(level, id, revision), current =>
+            current.backup === backup && current.cleared === cleared && current.follows === follows)
         const items = [
             {
                 icon: call.mine ? 'x' : 'tick',
@@ -62,22 +101,30 @@
                     ? (groupSize > 1 ? `Detach group (${groupSize})` : 'Detach from call')
                     : (groupSize > 1 ? `Attach group (${groupSize})` : 'Attach to call'),
                 active: !call.mine,
-                action: () => act('attach', { id, detach: !!call.mine }),
+                disabled: mine ? crew.transporting : me.status === 'out',
+                action: guard(() => act('attach', { id, detach: !!mine }), current =>
+                    current.mine === mine && current.transportUnit === transportUnit &&
+                    patrol(board, current, me.citizenid).signature === crew.signature),
             },
             {
                 icon: 'pin',
                 label: 'Set GPS waypoint',
                 action: () => act('gps', { id }, 'GPS set'),
             },
-            canBack && {
+            canBack && !emergency && {
                 icon: 'backup',
-                label: call.backup === 'code3' ? 'Clear backup (Code 4)' : 'Request Backup (Code 3)',
-                action: () => act('backup', { id, level: call.backup === 'code3' ? 'clear' : 'code3' }, call.backup === 'code3' ? 'Code 4 sent' : 'Code 3 backup requested'),
+                label: 'Request Backup (Code 3)',
+                action: requestBackup('code3'),
             },
-            canBack && call.backup !== 'code2' && {
+            canBack && !emergency && !backup && {
                 icon: 'backup',
                 label: 'Request Backup (Code 2)',
-                action: () => act('backup', { id, level: 'code2' }, 'Code 2 backup requested'),
+                action: requestBackup('code2'),
+            },
+            canBack && canClear && !cleared && {
+                icon: 'tick',
+                label: backup || emergency ? 'Clear backup (Code 4)' : 'Enough units (Code 4)',
+                action: requestBackup('clear'),
             },
             { divider: true },
             me.plate && {
@@ -90,42 +137,42 @@
                 label: 'Treatment in MDT',
                 action: () => act('openMdt', { kind: 'medical', callId: id }),
             },
-            call.vehicle?.plate && me.plate && {
+            plate && me.plate && {
                 icon: 'car',
-                label: `Run ${call.vehicle.plate} in MDT`,
-                action: () => act('openMdt', { kind: 'plate', value: call.vehicle.plate }),
+                label: `Run ${plate} in MDT`,
+                action: () => act('openMdt', { kind: 'plate', value: plate }),
             },
             call.callerNumber && {
                 icon: 'phone',
                 label: `Text caller (${call.callerNumber})`,
-                action: () => openCallMode('reply'),
+                action: guard(() => openCallMode('reply'), current => current.callerNumber === callerNumber),
             },
-            me.service === 'ems' && call.mine && {
+            me.service === 'ems' && mine && (!transportUnit || transportUnit === me.citizenid) && {
                 icon: 'medical',
                 label: call.handover ? 'Update transport' : 'Announce patient',
-                action: () => openCallMode('transport'),
+                action: guard(() => openCallMode('transport'), current => current.mine && current.transportUnit === transportUnit),
             },
             call.canEdit && { divider: true },
             call.canEdit && {
                 icon: 'edit',
                 label: 'Edit call',
-                action: () => openCallMode('edit'),
+                action: guard(() => openCallMode('edit'), current => current.canEdit),
             },
             call.canEdit && call.service !== 'hospital' && {
                 icon: 'share',
                 label: call.shared ? 'Stop sharing' : call.service === 'police' ? 'Share with EMS' : 'Share with police',
-                action: () => act('share', { id, share: !call.shared }),
+                action: guard(() => act('share', { id, share: !shared, revision }), current => current.canEdit && current.shared === shared),
             },
             call.canEdit && me.canAssign && others.length > 0 && {
                 icon: 'arrow',
                 label: 'Merge into another call…',
-                action: () => openCallMode('merge'),
+                action: guard(() => openCallMode('merge'), current => current.canEdit && board.me.canAssign),
             },
             call.canEdit && {
                 icon: 'x',
                 label: 'Close call…',
                 danger: true,
-                action: () => openCallMode('close'),
+                action: guard(() => openCallMode('close'), current => current.canEdit),
             },
         ]
         openMenu(event, {
@@ -140,11 +187,7 @@
 </script>
 
 <button
-    class="call-card"
-    class:active
-    class:expanded
-    class:over
-    class:collapsed
+    class={['call-card', { active, expanded, over, collapsed }]}
     aria-current={active}
     aria-expanded={expanded}
     data-call={call.id}
@@ -155,7 +198,7 @@
     ondragleave={() => over = false}
     ondrop={drop}
 >
-    <span class="rail" class:labelled={!!rail.label && !collapsed}>
+    <span class={['rail', { labelled: !!rail.label && !collapsed }]}>
         {#if rail.label && !collapsed}
             <span>{rail.label}</span>
         {/if}
@@ -177,6 +220,11 @@
             </div>
 
             <div class="top-right">
+                {#if unread}
+                    <span class="report-pill unread" aria-label="{unread} unread caller updates">
+                        <Icon name="phone" size={11} />{unread} new
+                    </span>
+                {/if}
                 {#if call.reports > 1}
                     <span class="report-pill" title="{call.reports} reports">
                         <Icon name="doc" size={11} />{call.reports}x
@@ -195,7 +243,7 @@
             <span class="num muted">#{call.id} · {collapsed ? ago(call.created, clock.now) : time(call.created).slice(0, 5)}</span>
         </div>
 
-        {#if !collapsed}
+        {#if !collapsed && !expanded}
             {#if call.description && !handover}
                 <div class="section">
                     <span class="sec-label">Description</span>
@@ -208,7 +256,7 @@
                     <span class="sec-label">Attached Units</span>
                     <div class="unit-chips">
                         {#each visibleUnits as u (u.citizenid)}
-                            <span class="u-chip" class:mine={u.citizenid === board.me.citizenid}>
+                            <span class={['u-chip', { mine: u.citizenid === board.me.citizenid }]}>
                                 <Icon name={unitIcon(u)} size={12} />
                                 {#if u.callsign}<span class="u-cs">{u.callsign}</span>{/if}
                                 <span class="truncate">{u.name}</span>
@@ -224,7 +272,7 @@
             {#if call.vehicle}
                 <div class="section">
                     <span class="sec-label">Vehicles Involved</span>
-                    <div class="veh-well" class:stolen={call.vehicle.stolen}>
+                    <div class={['veh-well', { stolen: call.vehicle.stolen }]}>
                         <span class="truncate">
                             {[call.vehicle.colour, call.vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
                             {#if call.vehicle.plate} — <span class="num">{call.vehicle.plate}</span>{/if}
@@ -233,7 +281,7 @@
                     </div>
                 </div>
             {/if}
-        {:else if call.units.length}
+        {:else if collapsed && !expanded && call.units.length}
             <div class="compact-foot">
                 <span class="sub">{call.mine ? 'You' + (call.units.length > 1 ? ` + ${call.units.length - 1}` : '') : `${call.units.length} ${call.units.length === 1 ? 'unit' : 'units'}`}</span>
             </div>
@@ -262,6 +310,9 @@
         border-bottom-left-radius: 0;
         border-bottom-right-radius: 0;
     }
+    .call-card.expanded .call-title { display: block; overflow-wrap: anywhere; }
+    .call-card.expanded .loc-row .truncate { white-space: normal; overflow-wrap: anywhere; }
+    .report-pill.unread { color: var(--tone-amber); }
 
     .rail {
         flex: none;

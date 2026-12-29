@@ -3,6 +3,7 @@ local config = require 'shared.config'
 local policy = require 'shared.policy'
 local settings = require 'server.settings'
 local calls = require 'server.calls'
+local store = require 'server.store'
 local viewers = require 'server.viewers'
 
 local sources = {}
@@ -24,7 +25,7 @@ end
 ---@return table? { plate, model, colour }
 local function vehicleInfo(value)
     if type(value) ~= 'table' then return nil end
-    local plate = policy.text(value.plate, 12)
+    local plate = policy.text(value.plate, 16)
     if not plate then return nil end
     return { plate = plate, model = policy.text(value.model, 40), colour = policy.text(value.colour, 40), stolen = value.stolen == true }
 end
@@ -68,10 +69,38 @@ exports('Alert', function(data)
     return call.id
 end)
 
+-- The active call (or the coroutine doing its first insert) owns the entry. Closing it releases the key.
+local trackers = setmetatable({}, { __mode = 'v' })
+for _, call in pairs(calls.active) do
+    if call.incidentKey and call.incidentKey:sub(1, 8) == 'tracker:' then trackers[call.incidentKey] = call end
+end
+
+local PING_INTERVAL <const> = 1000
+local function publishPing(call, coords)
+    call.nextPingAt, call.queuedPing = GetGameTimer() + PING_INTERVAL, nil
+    calls.move(call, coords, true)
+end
+
+-- Publish the leading position immediately and retain only the latest position during a burst.
+local function moveTracker(key, call, coords)
+    local delay = (call.nextPingAt or 0) - GetGameTimer()
+    if not call.tracker or delay <= 0 or delay > PING_INTERVAL then return publishPing(call, coords) end
+    if call.queuedPing then
+        call.queuedPing.coords = coords
+        return
+    end
+    local queued = { coords = coords }
+    call.queuedPing = queued
+    SetTimeout(delay, function()
+        if call.queuedPing ~= queued or trackers[key] ~= call or calls.active[call.id] ~= call
+            or call.incidentKey ~= key or not call.tracker then return end
+        publishPing(call, queued.coords)
+    end)
+end
+
 ---exports.blue_dispatch:Tracker({ key, coords, plate?, model?, colour?, stop? }) -> callId | nil, err
 ---A stolen car's GPS tracker. The caller decides it may be followed (tracker fitted and reported stolen).
----One police call per key; each ping moves it. `stop` ends tracking but leaves the call open.
-local trackers = {}
+---One police call per key. `stop` ends tracking but leaves the call open at the last reported position.
 exports('Tracker', function(data)
     local caller = GetInvokingResource()
     if not caller or type(data) ~= 'table' then return nil, 'bad_request' end
@@ -79,36 +108,59 @@ exports('Tracker', function(data)
 
     local key = policy.text(data.key, 64)
     if not key then return nil, 'bad_request' end
-    key = caller .. ':' .. key
+    key = 'tracker:' .. caller .. ':' .. key
 
-    local call = trackers[key] and calls.active[trackers[key]]
+    local call = trackers[key]
+    if call and call.id and (calls.active[call.id] ~= call or call.incidentKey ~= key) then
+        trackers[key], call = nil, nil
+    end
     if data.stop then
-        if call then calls.move(call, { x = call.x, y = call.y, z = call.z }, false) end
-        calls.forget('tracker:' .. key)
         trackers[key] = nil
-        return call and call.id
+        calls.forget(key)
+        if not call or not call.id then return nil end
+        local last = call.queuedPing and call.queuedPing.coords or call
+        call.queuedPing = nil
+        calls.move(call, last, false)
+        return call.id
     end
 
     local coords = policy.coords(data.coords)
     if not coords then return nil, 'bad_request' end
 
     if call then
-        calls.move(call, coords, true)
+        if not call.id then
+            call.coords = coords
+            return nil, 'busy'
+        end
+        moveTracker(key, call, coords)
         return call.id
     end
 
     if not policy.take(buckets, 'export:' .. caller, 10, 1, os.time()) then return nil, 'rate_limited' end
     local vehicle = vehicleInfo(data)
     if vehicle then vehicle.stolen = true end
+    -- A stop can cancel this reservation and a new ping can replace it before the insert returns.
+    local pending = {}
+    trackers[key] = pending
     local ok, created = pcall(calls.create, {
         service = 'police', code = '10-60', priority = 2, coords = coords, origin = 'export:' .. caller, tracker = true,
-        key = 'tracker:' .. key, lifetime = true, moves = true, title = 'Stolen vehicle, GPS tracker pinging', vehicle = vehicle,
-        description = 'The owner reported this vehicle stolen. Its tracker sends its position.',
+        key = key, lifetime = true, moves = true, title = 'Stolen vehicle with GPS tracker', vehicle = vehicle,
+        description = 'The owner reported this vehicle stolen. The pin shows its last reported position.',
     })
-    if not ok or not created then return nil, 'busy' end
-    call = created
-    trackers[key] = call.id
-    return call.id
+    if trackers[key] ~= pending then
+        -- A callCreated listener can stop a pin after the insert, before create returns.
+        if ok and created and created.tracker and not created.incidentKey then
+            calls.move(created, pending.coords or created, false)
+        end
+        return nil, 'cancelled'
+    end
+    if not ok or not created or calls.active[created.id] ~= created or created.incidentKey ~= key then
+        trackers[key] = nil
+        return nil, 'busy'
+    end
+    trackers[key] = created
+    if pending.coords then publishPing(created, pending.coords) end
+    return created.id
 end)
 
 local function handoverScope(handover)
@@ -117,57 +169,76 @@ local function handoverScope(handover)
 end
 
 ---Read-only call lookups for the MDT. The MDT checks its own permissions before showing one.
-local function readCall(id)
-    local call = calls.get(id)
+local function liveCall(call)
     local units = {}
-    if call then
-        for cid in pairs(call.units) do units[#units + 1] = cid end
-        return { id = call.id, service = call.service, shared = call.shared, code = call.code, title = call.title,
-            description = call.description, priority = call.priority, status = call.status, x = call.x, y = call.y, z = call.z,
-            created = call.created, updated = call.updated, units = units, vehicle = call.vehicle, radius = call.radius,
-            handover = handoverScope(call.handover) }
-    end
+    for cid in pairs(call.units) do units[#units + 1] = cid end
+    return { id = call.id, service = call.service, shared = call.shared, code = call.code, title = call.title,
+        description = call.description, priority = call.priority, status = call.status, x = call.x, y = call.y, z = call.z,
+        created = call.created, updated = call.updated, units = units, vehicle = call.vehicle, radius = call.radius,
+        handover = handoverScope(call.handover) }
+end
 
-    require('server.store').flush()
-    local row = MySQL.single.await([[SELECT id, service, shared, code, title, description, priority, status, x, y, z, vehicle, handover, radius,
-        UNIX_TIMESTAMP(created_at) AS created, UNIX_TIMESTAMP(updated_at) AS updated, UNIX_TIMESTAMP(closed_at) AS closed
-        FROM blue_dispatch_calls WHERE id = ?]], { tonumber(id) })
-    if not row then return nil end
-    if row.vehicle then row.vehicle = json.decode(row.vehicle) end
-    if row.handover then
-        local ok, decoded = pcall(json.decode, row.handover)
-        row.handover = ok and handoverScope(decoded) or nil
+local callSelect <const> = [[SELECT c.id, c.service, c.shared, c.code, c.title, c.description, c.priority, c.status,
+    c.x, c.y, c.z, c.vehicle, c.handover, c.radius, UNIX_TIMESTAMP(c.created_at) AS created,
+    UNIX_TIMESTAMP(c.updated_at) AS updated, UNIX_TIMESTAMP(c.closed_at) AS closed
+    FROM blue_dispatch_calls c ]]
+
+local function decode(value)
+    if not value then return nil end
+    local ok, decoded = pcall(json.decode, value)
+    if ok and type(decoded) == 'table' then return decoded end
+end
+
+-- Keep the filtered SQL order. Live calls show current units only, archived calls show every responder.
+local function readCalls(rows)
+    local ids, units = {}, {}
+    for i, row in ipairs(rows) do
+        local call = calls.get(row.id)
+        if call then
+            rows[i] = liveCall(call)
+        else
+            row.vehicle = decode(row.vehicle)
+            row.handover = handoverScope(decode(row.handover))
+            row.shared = row.shared == 1 or row.shared == true
+            row.units = {}
+            ids[#ids + 1], units[row.id] = row.id, row.units
+        end
     end
-    row.shared = row.shared == 1 or row.shared == true
-    for _, u in ipairs(MySQL.query.await('SELECT citizenid FROM blue_dispatch_units WHERE call_id = ?', { row.id }) or {}) do
-        units[#units + 1] = u.citizenid
+    if #ids == 0 then return rows end
+    local responders = MySQL.query.await('SELECT call_id, citizenid FROM blue_dispatch_units WHERE call_id IN ('
+        .. string.rep('?,', #ids - 1) .. '?)', ids)
+    for _, u in ipairs(responders or {}) do
+        local list = units[u.call_id]
+        list[#list + 1] = u.citizenid
     end
-    row.units = units
-    return row
+    return rows
 end
 
 exports('GetCall', function(id)
-    if not tonumber(id) then return nil end
-    return readCall(id)
+    id = policy.int(id, 1, 4294967295)
+    if not id then return nil end
+    local call = calls.get(id)
+    if call then return liveCall(call) end
+    store.flush()
+    local row = MySQL.single.await(callSelect .. 'WHERE c.id = ?', { id })
+    return row and readCalls({ row })[1]
 end)
 
 ---@param filter { citizenid?: string, since?: integer, limit?: integer }?
 exports('GetCalls', function(filter)
     filter = type(filter) == 'table' and filter or {}
-    require('server.store').flush()
+    store.flush()
     local limit = policy.int(filter.limit or 25, 1, 100) or 25
     local since = tonumber(filter.since) or 0
     local cid = policy.text(filter.citizenid, 50)
     local rows
     if cid then
-        rows = MySQL.query.await([[SELECT c.id FROM blue_dispatch_calls c JOIN blue_dispatch_units u ON u.call_id = c.id
+        rows = MySQL.query.await(callSelect .. [[JOIN blue_dispatch_units u ON u.call_id = c.id
             WHERE u.citizenid = ? AND c.created_at >= FROM_UNIXTIME(?) ORDER BY c.id DESC LIMIT ?]], { cid, since, limit })
     else
-        rows = MySQL.query.await('SELECT id FROM blue_dispatch_calls WHERE created_at >= FROM_UNIXTIME(?) ORDER BY id DESC LIMIT ?', { since, limit })
+        rows = MySQL.query.await(callSelect .. 'WHERE c.created_at >= FROM_UNIXTIME(?) ORDER BY c.id DESC LIMIT ?', { since, limit })
     end
-    local out = {}
-    for _, r in ipairs(rows or {}) do out[#out + 1] = readCall(r.id) end
-    return out
+    return readCalls(rows or {})
 end)
 
 -- blue_vin: police inspected a stolen car's VIN. Local event only: never RegisterNetEvent this one.
@@ -307,6 +378,8 @@ function sources.emergency(src, service, emergency, message, anonymous)
     local bucket = buckets[bucketKey]
     local now = os.time()
     if bucket and now < bucket then return false, bucket - now end
+    local writable, err = store.canWrite()
+    if not writable then return false, err end
     -- Reserved now so a second call can't slip in while this one saves; handed back if the save fails.
     buckets[bucketKey] = now + cooldown
 
@@ -341,6 +414,7 @@ local function command(name, service, emergency)
     RegisterCommand(name, function(src, args)
         if src == 0 then return end
         local ok, err = sources.emergency(src, service, emergency, table.concat(args, ' '))
+        if ok then ok, err = store.confirm() end
         local text = ok and 'Your call went through. Stay where you are if you can.'
             or type(err) == 'number' and ('Wait %d seconds before calling again.'):format(err)
             or err
@@ -358,43 +432,44 @@ function sources.reply(number, message)
     return true
 end
 
----Plate check: uses blue_vin when running, otherwise falls back to stock Qbox player_vehicles.
+---Only use stock Qbox when the VIN resource and its registry are both absent.
 function sources.plate(plate)
-    if started('blue_vin') then
-        local ok, result = pcall(function()
-            local vin = exports.blue_vin:GetVinByPlate(plate)
-            local record = vin and exports.blue_vin:GetRecord(vin)
-            if not record then return { plate = plate } end
-            local owner
-            if record.citizenid then
-                local p = viewers.core('GetPlayerByCitizenId', record.citizenid) or viewers.core('GetOfflinePlayer', record.citizenid)
-                owner = p and p.PlayerData and fullName(p.PlayerData) or nil
-            end
-            return { plate = plate, vin = vin, model = record.model, owner = owner, ownerCitizenid = record.citizenid,
-                stolen = exports.blue_vin:IsStolen(vin) == true }
-        end)
-        if not ok then return nil, 'Plate check failed' end
-        return result
-    end
-
+    local registry = GetResourceState('blue_vin')
+    local unavailable = { plate = plate, unavailable = true }
     local ok, result = pcall(function()
-        local row = MySQL.single.await('SELECT citizenid, vehicle AS model, plate FROM player_vehicles WHERE UPPER(TRIM(plate)) = ? LIMIT 1', { plate })
-        if not row then return { plate = plate } end
+        local row, vin, stolen, err
+        if registry == 'started' then
+            vin, err = exports.blue_vin:GetVinByPlate(plate)
+            if err then return unavailable end
+            if not vin then return { plate = plate } end
+            row, err = exports.blue_vin:GetRecord(vin)
+            if err or type(row) ~= 'table' or row.scratched or row.status == 'scratched' then return unavailable end
+            if row.vin and row.vin ~= vin then return unavailable end
+            if row.plate and (policy.text(row.plate, 17) or ''):upper() ~= plate then return unavailable end
+            stolen, err = exports.blue_vin:IsStolen(vin)
+            if err or type(stolen) ~= 'boolean' then return unavailable end
+        elseif registry == 'missing' then
+            -- A removed registry can still have protected registrations in the database.
+            local stock = MySQL.scalar.await([[SELECT NOT EXISTS (SELECT 1 FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'blue_vin_vehicles')]])
+            if (stock ~= 1 and stock ~= true) or GetResourceState('blue_vin') ~= 'missing' then return unavailable end
+            row = MySQL.single.await([[SELECT MAX(citizenid) AS citizenid, MAX(vehicle) AS model
+                FROM player_vehicles WHERE UPPER(TRIM(plate)) = ? HAVING COUNT(*) = 1]], { plate })
+            if not row then return { plate = plate } end
+            local info = row.model and viewers.core('GetVehiclesByName', row.model)
+            row.model = info and info.name or row.model
+        else
+            return unavailable
+        end
         local owner
         if row.citizenid then
             local p = viewers.core('GetPlayerByCitizenId', row.citizenid) or viewers.core('GetOfflinePlayer', row.citizenid)
             owner = p and p.PlayerData and fullName(p.PlayerData) or nil
         end
-        local info = row.model and viewers.core('GetVehiclesByName', row.model)
-        return {
-            plate = plate,
-            model = info and info.name or row.model,
-            owner = owner,
-            ownerCitizenid = row.citizenid,
-            stolen = false,
-        }
+        if GetResourceState('blue_vin') ~= registry then return unavailable end
+        return { plate = plate, vin = vin, model = row.model, owner = owner, ownerCitizenid = row.citizenid, stolen = stolen }
     end)
-    if not ok then return nil, 'Plate check failed' end
+    if not ok then return unavailable end
     return result
 end
 

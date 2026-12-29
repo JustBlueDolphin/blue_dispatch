@@ -2,7 +2,7 @@
     import { HintBar, Input } from '$kit'
     import { tick } from 'svelte'
     import { board, escape, preference, choose, createAt } from '../lib/store.svelte.js'
-    import { openMenu } from '../lib/menu.svelte.js'
+    import { menu, openMenu } from '../lib/menu.svelte.js'
     import { act } from '../lib/nui.js'
     import { services } from '../lib/format.js'
     import Icon from '../lib/Icon.svelte'
@@ -10,7 +10,7 @@
     import Details from './Details.svelte'
     import NewCall from './NewCall.svelte'
 
-    let scope = $state('new') // 'new' | 'waiting' | 'mine'
+    let scope = $state('new')
     let collapsed = $state(false)
     let closeToMe = $state(false)
     let service = $state('all')
@@ -27,18 +27,20 @@
         return dx * dx + dy * dy
     }
 
-    const rows = $derived(board.calls
-        .filter(c => scope === 'mine' ? c.mine : scope === 'waiting' ? !c.units.length : true)
+    const matches = $derived(board.calls
         .filter(c => !dispatcher || service === 'all' || c.service === service || (service === 'hospital' ? c.handover : c.shared))
-        .filter(c => !board.console || !query.trim() || [c.title, c.street, c.area, c.code, c.id, c.vehicle?.plate, ...c.units.map(u => u.callsign)].join(' ').toLowerCase().includes(query.trim().toLowerCase().replace(/^#/, '')))
+        .filter(c => !board.console || !query.trim() || [c.title, c.street, c.area, c.code, c.id, c.vehicle?.plate, ...c.units.map(u => u.callsign)].join(' ').toLowerCase().includes(query.trim().toLowerCase().replace(/^#/, ''))))
+    const rows = $derived(matches
+        .filter(c => scope !== 'waiting' || !c.units.length)
         .sort((a, b) => {
             if (closeToMe && myPos) return distSq(a) - distSq(b)
             return (hospital ? +!!b.handover - +!!a.handover : 0) || a.priority - b.priority || b.created - a.created
         }))
 
-    const waiting = $derived(board.calls.filter(c => !c.units.length).length)
+    const waiting = $derived(matches.filter(c => !c.units.length).length)
 
     function openHeaderMenu(e) {
+        const muted = !board.prefs.muted
         openMenu(e, {
             title: hospital ? 'Hospital' : 'Dispatch',
             items: [
@@ -46,7 +48,7 @@
                 !board.console && {
                     icon: board.prefs.muted ? 'bell' : 'bellOff',
                     label: board.prefs.muted ? 'Unmute call popups' : 'Mute call popups',
-                    action: () => preference({ muted: !board.prefs.muted }),
+                    action: () => preference({ muted }),
                 },
                 !board.console && {
                     icon: 'console',
@@ -69,20 +71,33 @@
         })
     }
 
-    async function keys(e) {
-        if ((!board.focus && !board.console) || board.creating || board.personal || e.altKey || e.ctrlKey || e.metaKey ||
+    function keys(e) {
+        if (menu.open || e.defaultPrevented || (!board.focus && !board.console) || board.creating || board.edit || board.personal || board.positionReader || e.altKey || e.ctrlKey || e.metaKey ||
             e.target.closest?.('input, textarea, select, [contenteditable]')) return
         if (!rows.length || !['ArrowDown', 'ArrowUp'].includes(e.key)) return
         e.preventDefault()
         const i = rows.findIndex(c => c.id === board.selected)
         const next = i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))
-        choose(rows[next].id)
-        await tick()
-        queue?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+        if (rows[next].id !== board.selected) choose(rows[next].id)
     }
-    $effect(() => {
+
+    // Reveal linked calls and keep an editor mounted if a live update moves its call
+    // out of the filter. A manual filter change must still clear a hidden target.
+    let previous = {}
+    $effect.pre(() => {
         const id = board.selected
-        if (id && board.console) queue?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+        const linked = id !== previous.id
+        const filterChanged = scope !== previous.scope || service !== previous.service || query !== previous.query
+        previous = { id, scope, service, query }
+        if (!id || !board.calls.some(c => c.id === id)) return
+        if (!rows.some(c => c.id === id)) {
+            if (!linked && (filterChanged || board.edit?.id !== id)) return choose()
+            if (!matches.some(c => c.id === id)) { service = 'all'; query = '' }
+            scope = 'new'
+        }
+        if (linked) tick().then(() => {
+            if (id === board.selected) queue?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+        })
     })
 </script>
 <svelte:window onkeydown={keys} />
@@ -104,10 +119,12 @@
             {/if}
         </div>
 
-        <label class="close-me" title="Sort active calls by distance to you">
-            <input type="checkbox" bind:checked={closeToMe} />
-            <span>Close to me</span>
-        </label>
+        {#if !hospital}
+            <label class="close-me" title="Sort active calls by distance to you">
+                <input type="checkbox" disabled={!myPos} bind:checked={closeToMe} />
+                <span>Close to me</span>
+            </label>
+        {/if}
 
         <button class="tool" title="Dispatch menu (or right-click header)" aria-label="Dispatch menu" onclick={openHeaderMenu}>
             <Icon name="more" size={15} />
@@ -139,15 +156,15 @@
         {#if dispatcher}
             <div class="svc-strip">
                 {#each [{ value: 'all', label: 'All' }, ...services] as s}
-                    <button class:on={service === s.value} onclick={() => service = s.value}>{s.label}</button>
+                    <button class={{ on: service === s.value }} onclick={() => service = s.value}>{s.label}</button>
                 {/each}
             </div>
         {/if}
 
         <div class="scroll call-list" bind:this={queue}>
             {#each rows as call (call.id)}
-                {@const open = !board.console && board.selected === call.id}
-                <div class="call-item" class:open>
+                {const open = $derived(!board.console && board.selected === call.id)}
+                <div class={['call-item', { open }]}>
                     <CallCard {call} {collapsed} expanded={open} />
                     {#if open}
                         <div class="call-drawer">
@@ -157,7 +174,7 @@
                 </div>
             {:else}
                 <div class="empty">
-                    <strong>{scope === 'mine' ? 'You’re clear' : scope === 'waiting' ? 'No calls waiting' : board.calls.length ? 'No matching calls' : hospital ? 'No patients expected' : 'No active calls'}</strong>
+                    <strong>{scope === 'waiting' ? 'No calls waiting' : board.calls.length ? 'No matching calls' : hospital ? 'No patients expected' : 'No active calls'}</strong>
                     {#if board.calls.length}
                         <button class="inline-action" onclick={() => { scope = 'new'; service = 'all'; query = '' }}>Show all calls</button>
                     {:else}
@@ -169,14 +186,14 @@
 
         <footer class="calls-foot">
             <div class="filter-tabs" role="tablist">
-                <button role="tab" aria-selected={scope === 'new'} class:on={scope === 'new'} onclick={() => scope = 'new'}>
+                <button role="tab" aria-selected={scope === 'new'} class={{ on: scope === 'new' }} onclick={() => scope = 'new'}>
                     New
                 </button>
-                <button role="tab" aria-selected={scope === 'waiting'} class:on={scope === 'waiting'} onclick={() => scope = 'waiting'}>
+                <button role="tab" aria-selected={scope === 'waiting'} class={{ on: scope === 'waiting' }} onclick={() => scope = 'waiting'}>
                     No Response{#if waiting} ({waiting}){/if}
                 </button>
                 <button
-                    class:on={collapsed}
+                    class={{ on: collapsed }}
                     aria-pressed={collapsed}
                     onclick={() => collapsed = !collapsed}
                 >
@@ -197,7 +214,7 @@
 <style>
     .calls-panel { width: 100%; height: 100%; }
     .head-icon { color: var(--tone-blue); display: inline-flex; }
-    .head-tools { display: flex; align-items: center; gap: 2px; margin-left: 2px; }
+    .head-tools { display: flex; align-items: center; gap: 2px; margin: 0 auto 0 2px; }
     .muted-on { color: var(--tone-amber); }
 
     .close-me {

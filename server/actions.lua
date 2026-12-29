@@ -2,6 +2,7 @@
 local config = require 'shared.config'
 local policy = require 'shared.policy'
 local settings = require 'server.settings'
+local store = require 'server.store'
 local viewers = require 'server.viewers'
 local calls = require 'server.calls'
 local beds = require 'server.beds'
@@ -17,6 +18,12 @@ local buckets = {}
 
 local function fail(err) return { ok = false, error = err } end
 local OK <const> = { ok = true }
+local writes = {
+    attach = true, decline = true, joinGroup = true, share = true, closeCall = true, create = true,
+    reply = true, status = true, note = true, merge = true, edit = true, transport = true,
+    backup = true, hitCall = true, reopen = true, panic = true, emergency = true,
+    emergencyUpdate = true, emergencyCancel = true,
+}
 
 ---Registers a callback for on-duty units. `burst`/`refill` rate-limit it per player.
 local function action(name, burst, refill, fn, public)
@@ -25,10 +32,18 @@ local function action(name, burst, refill, fn, public)
         if data ~= nil and type(data) ~= 'table' then return fail('Bad request') end
         data = data or {}
         local ok, result = pcall(function()
-            if public then return fn(src, data) end
-            local v = viewers.resolve(src)
+            local v = public and src or viewers.resolve(src)
             if not v then return fail('Go on duty first') end
-            return fn(v, data)
+            if writes[name] and store.canWrite then
+                local ready, err = store.canWrite()
+                if not ready then return fail(err) end
+            end
+            local response = fn(v, data)
+            if writes[name] and response.ok and store.confirm then
+                local saved, err = store.confirm()
+                if not saved then return { ok = false, pending = true, error = err } end
+            end
+            return response
         end)
         if not ok then
             lib.print.error(('%s failed: %s'):format(name, result))
@@ -64,30 +79,33 @@ action('attach', 10, 1, function(v, data)
             return fail('That unit is unavailable')
         end
     end
+    if data.scope and data.scope ~= 'individual' and data.scope ~= 'group' then return fail('Choose an assignment scope') end
+    if data.scope == 'individual' and not v.canAssign then return fail('Only supervisors can split an assignment') end
+    local members, incomplete = units.groupMembers(target.citizenid)
+    if data.scope == 'individual' then members = { target }
+    elseif incomplete then return fail('A crew member is reconnecting. Try again shortly') end
+    if #members == 0 then members = { target } end
     if data.detach == true then
-        local members = selfAction and units.groupMembers(target.citizenid) or { target }
-        local removed = false
         for _, m in ipairs(members) do
-            if call.units[m.citizenid] then
-                calls.detach(call, m.citizenid, viewers.name(v))
-                removed = true
+            if call.handover and call.transportUnit == m.citizenid then
+                return fail('Finish the patient transport on #' .. call.id .. ' before removing this crew')
             end
         end
-        if not removed then return fail('Unit is not assigned') end
+        if not calls.detachMany(call, members, viewers.name(v)) then return fail('Unit is not assigned') end
         return OK
     end
     if viewers.status(target.citizenid) == 'out' or Player(target.src).state.isDead then return fail('Unit unavailable') end
-    local members = units.groupMembers(target.citizenid)
-    local ok, err = calls.attach(call, target, not selfAction and viewers.name(v) or nil)
-    if not ok then return fail(err) end
+    local eligible = { target }
     for _, m in ipairs(members) do
         if m.citizenid ~= target.citizenid and not call.units[m.citizenid]
             and policy.canSee(m, call) and viewers.status(m.citizenid) ~= 'out'
             and not Player(m.src).state.isDead then
-            calls.attach(call, m, not selfAction and viewers.name(v) or nil)
+            if not viewers.same(m) then return fail('Crew changed. Try the assignment again') end
+            eligible[#eligible + 1] = m
         end
     end
-    return OK
+    local ok, err = calls.attachMany(call, eligible, not selfAction and viewers.name(v) or nil)
+    return ok and OK or fail(err)
 end)
 
 action('joinGroup', 5, 2, function(v, data)
@@ -96,29 +114,33 @@ action('joinGroup', 5, 2, function(v, data)
     local known = viewers.byCitizen(targetCid)
     local target = known and viewers.same(known)
     if not target or not policy.seesUnit(v, target) then return fail('That unit is unavailable') end
-    local ok, err = units.joinGroup(v, target.citizenid)
-    if not ok then return fail(err) end
-    -- Auto-attach the joining officer to any active calls the group is already on.
+    -- Check every incident before leaving the current crew or joining the next one.
+    local pending = {}
     if viewers.status(v.citizenid) ~= 'out' and not Player(v.src).state.isDead then
-        local seenCalls = {}
-        for _, m in ipairs(units.groupMembers(v.citizenid)) do
+        local crew, incomplete = units.groupMembers(target.citizenid)
+        if incomplete then return fail('A crew member is reconnecting. Try again shortly') end
+        for _, m in ipairs(crew) do
             if m.citizenid ~= v.citizenid then
                 for id, call in pairs(calls.active) do
-                    if not seenCalls[id] and call.units[m.citizenid] and not call.units[v.citizenid] and policy.canSee(v, call) then
-                        seenCalls[id] = true
-                        calls.attach(call, v)
+                    if not pending[id] and call.units[m.citizenid] and not call.units[v.citizenid] and policy.canSee(v, call) then
+                        local fits, err = calls.canAttach(call, { v })
+                        if not fits then return fail(err) end
+                        pending[id] = call
                     end
                 end
             end
         end
     end
-    pcall(board.tick)
+    local ok, err = units.joinGroup(v, target.citizenid)
+    if not ok then return fail(err) end
+    for _, call in pairs(pending) do calls.attach(call, v) end
+    board.refreshGroups()
     return OK
 end)
 
 action('leaveGroup', 5, 2, function(v)
     if not units.leaveGroup(v.citizenid) then return fail('You are not in a patrol group') end
-    pcall(board.tick)
+    board.refreshGroups()
     return OK
 end)
 
@@ -126,6 +148,7 @@ action('decline', 5, 2, function(v, data)
     local c = visibleCall(v, data.id)
     local u = c and c.units[v.citizenid]
     if not u or not u.assignedBy then return fail('No assignment to decline') end
+    if c.handover and c.transportUnit == v.citizenid then return fail('Finish the patient transport first') end
     calls.detach(c, v.citizenid, viewers.name(v), true)
     return OK
 end)
@@ -134,7 +157,9 @@ action('share', 5, 2, function(v, data)
     local call = visibleCall(v, data.id)
     if not call then return fail('That call is gone') end
     if not policy.canEdit(v, call) then return fail('Only its own service can share this call') end
+    if data.revision ~= nil and data.revision ~= call.revision then return fail('Call changed, open it again') end
     if type(data.share) ~= 'boolean' or call.service == 'hospital' then return fail('Cannot share this call') end
+    if not data.share and call.service == 'police' and call.handover then return fail('Finish the patient transport before ending sharing') end
     calls.share(call, data.share, viewers.name(v))
     return OK
 end)
@@ -143,6 +168,8 @@ action('closeCall', 5, 2, function(v, data)
     local call = visibleCall(v, data.id)
     if not call then return fail('That call is gone') end
     if not policy.canEdit(v, call) then return fail('Only its own service can close this call') end
+    if data.revision ~= nil and data.revision ~= call.revision then return fail('Call changed, open it again') end
+    if call.handover then return fail('The transporting medic must finish the handover first') end
     if data.outcome ~= nil and data.outcome ~= '' then
         local valid = false
         for _, option in ipairs(config.outcomes[call.service]) do
@@ -182,7 +209,7 @@ action('create', 2, 10, function(v, data)
         service = service, code = code, title = title, description = policy.text(data.description, 500),
         priority = priority, coords = coords, origin = 'unit:' .. v.citizenid, who = viewers.name(v),
     })
-    return { ok = true, id = call.id }
+    return call and { ok = true, id = call.id } or fail('Could not save the call')
 end)
 
 action('reply', 3, 10, function(v, data)
@@ -210,9 +237,10 @@ action('plate', 3, 2, function(v, data)
         local entity = NetworkGetEntityFromNetworkId(netId)
         if entity == 0 or GetEntityType(entity) ~= 2 then return fail('No vehicle there') end
         if #(GetEntityCoords(entity) - GetEntityCoords(GetPlayerPed(v.src))) > 30.0 then return fail('That vehicle is too far') end
-        plate = policy.text(GetVehicleNumberPlateText(entity), 12)
+        plate = policy.text(GetVehicleNumberPlateText(entity), 16)
     else
-        plate = policy.text(data.plate, 12)
+        plate = policy.text(data.plate, 17)
+        if plate and #plate > 16 then return fail('Plate must be at most 16 characters') end
     end
     if not plate then return fail('Type a plate') end
 
@@ -224,8 +252,8 @@ end)
 
 action('bedNote', 10, 1, function(v, data)
     if v.service == 'police' then return fail('EMS and dispatch only') end
-    local ok, err = beds.note(data.hospital, data.index, data.note, data.patient)
-    return ok and OK or fail(err)
+    local ok, err, note = beds.note(data.hospital, data.index, data.note, data.patient, data.since)
+    return ok and { ok = true, note = note } or fail(err)
 end)
 
 action('note', 6, 2, function(v, data)
@@ -328,7 +356,8 @@ end, true)
 
 action('adminSave', 2, 5, function(src, data)
     if not isAdmin(src) then return fail('You can\'t change the dispatch settings') end
-    local ok, err = settings.save(data)
+    local ok, err, revision = settings.save(data)
+    if not ok and revision then return { ok = false, error = err, conflict = true, current = settings.public() } end
     if not ok then return fail(err) end
     lib.print.info(('%s (%s) saved the dispatch settings'):format(GetPlayerName(src), src))
     for viewerSrc in pairs(viewers.current) do
@@ -336,7 +365,7 @@ action('adminSave', 2, 5, function(src, data)
             popups = settings.get().popups, plateReader = settings.get().plateReader, unitsOnMap = settings.get().unitsOnMap,
         })
     end
-    return OK
+    return { ok = true, revision = revision }
 end, true)
 
 action('emergency', 3, 10, function(src, data)
@@ -361,7 +390,7 @@ local function callerAction(src, data, cancel)
     if not message then return fail('Type a message') end
     calls.change(call, 'caller', 'Caller', message)
     calls.tone(call, 'message', true)
-    if cancel and not call.hadArrival then calls.close(call, 'Caller', 'other', 'Cancelled by caller') end
+    if cancel and calls.canCancel(call) then calls.close(call, 'Caller', 'other', 'Cancelled by caller') end
     return OK
 end
 

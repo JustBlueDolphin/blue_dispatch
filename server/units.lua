@@ -5,9 +5,13 @@ local policy = require 'shared.policy'
 
 local units = {}
 local down = {}
+local vehicles = {} -- last sampled network IDs, for group-only refreshes
 local memberGroup = {} -- citizenid -> groupId (leader's citizenid)
 local groupOrder = {} -- groupId -> array of citizenids in join order
 local MAX_GROUP <const> = 4
+local ARRIVAL_RADIUS <const> = 60.0
+local ARRIVAL_HEIGHT <const> = 8.0
+local ARRIVAL_SPEED <const> = 3.0 -- metres per second
 local departments = { police = 'LSPD', bcso = 'BCSO', sasp = 'SASP', ambulance = 'EMS', hospital = 'PILLBOX' }
 local types = { bike = 'bike', bicycle = 'bike', heli = 'heli', plane = 'plane', boat = 'boat', submarine = 'boat' }
 
@@ -27,7 +31,7 @@ function units.groupMembers(cid)
         local v = viewers.byCitizen(memberCid)
         if v then out[#out + 1] = v end
     end
-    return out
+    return out, #out ~= #order
 end
 
 function units.leaveGroup(cid)
@@ -90,7 +94,20 @@ function units.radio(src)
     return channel(state.radioChannel), channel(state.radioChannel2)
 end
 
-function units.position(v)
+-- Only use ground-level, slow samples in the shared world. Aircraft and private
+-- interiors need manual 10-97, since a dispatch pin has no matching instance ID.
+local function canSampleArrival(v, ped, entity, kind)
+    if kind == 'heli' or kind == 'plane' or v.inProperty then return false end
+    if GetPlayerRoutingBucket and GetPlayerRoutingBucket(v.src) ~= 0 then return false end
+    if GetInteriorFromEntity and GetInteriorFromEntity(ped) ~= 0 then return false end
+    if GetEntitySpeed then
+        local speed = GetEntitySpeed(entity)
+        return type(speed) == 'number' and speed >= 0 and speed <= ARRIVAL_SPEED
+    end
+    return kind == 'foot'
+end
+
+function units.position(v, checkArrival)
     local ped = GetPlayerPed(v.src)
     if ped == 0 or not DoesEntityExist(ped) then return end
     local p = policy.coords(GetEntityCoords(ped))
@@ -99,18 +116,21 @@ function units.position(v)
     local driving = vehicle ~= 0 and DoesEntityExist(vehicle)
     local kind = driving and (types[GetVehicleType(vehicle)] or 'car') or 'foot'
     local siren = driving and IsVehicleSirenOn(vehicle) and 1 or 0
-    return { p.x, p.y, math.ceil(GetEntityHeading(driving and vehicle or ped)), kind, siren },
-        driving and NetworkGetNetworkIdFromEntity(vehicle) or 0
+    local entity = driving and vehicle or ped
+    local z = checkArrival and canSampleArrival(v, ped, entity, kind) and p.z
+    return { p.x, p.y, math.ceil(GetEntityHeading(entity)), kind, siren },
+        driving and NetworkGetNetworkIdFromEntity(vehicle) or 0, z
 end
 
 function units.mappable(v)
-    return v.service ~= 'hospital' and viewers.status(v.citizenid) ~= 'out'
+    return v.service ~= 'hospital' and viewers.displayStatus(v) ~= 'out'
 end
 
 function units.status(v, value)
-    if (value == 'enroute' or value == 'onscene') and Player(v.src).state.isDead then return false end
     if not viewers.setStatus(v, value) then return false end
-    if value == 'out' then calls.detachAll(v.citizenid) end
+    -- A deliberate 10-7 while down supersedes the automatic one.
+    if down[v.src] then down[v.src].restore = nil end
+    if value == 'out' then calls.detachAll(v.citizenid, Player(v.src).state.isDead) end
     if value == 'onscene' then
         local c = calls.forUnit(v.citizenid)
         if c then calls.arrive(c, v) end
@@ -118,55 +138,89 @@ function units.status(v, value)
     return true
 end
 
-local function sample(v, position, list, counts, positions, sources)
+function units.checkIncapacity(v)
     local cid = v.citizenid
-    local dead = Player(v.src).state.isDead == true
-    if dead and not down[v.src] then
-        down[v.src] = cid
+    local prior = down[v.src]
+    if Player(v.src).state.isDead then
+        if prior and prior.cid == cid then return end
+        local status = viewers.status(cid)
+        -- Assignment states end with their assignments. Keep independent choices
+        -- such as busy, at hospital and a deliberate out-of-service status.
+        if (status == 'enroute' or status == 'onscene' or status == 'transporting') and calls.forUnit(cid) then
+            status = 'available'
+        end
+        down[v.src] = { cid = cid, restore = status ~= 'out' and status or nil }
+        if status ~= 'out' then viewers.setStatus(v, 'out') end
         calls.detachAll(cid, true)
-        if viewers.status(cid) ~= 'out' then viewers.setStatus(v, 'out') end
-    elseif not dead and down[v.src] then
-        if down[v.src] == cid and viewers.status(cid) == 'out' then viewers.setStatus(v, 'available') end
+    elseif prior then
         down[v.src] = nil
+        if prior.cid == cid and prior.restore and viewers.status(cid) == 'out' then
+            viewers.setStatus(v, prior.restore)
+        end
     end
+end
+
+local function assignments(v, position, z)
+    local cid = v.citizenid
     local attached = {}
     for id, call in pairs(calls.active) do
         local u = call.units[cid]
         if u then
             attached[#attached + 1] = id
-            if position and not u.arrived and settings.get().autoOnScene
-                and (call.x - position[1]) ^ 2 + (call.y - position[2]) ^ 2 <= 3600 then
+            -- policy.place uses zero for map and waypoint pins without a ground height.
+            if z and not u.arrived and call.z and call.z ~= 0 and math.abs(call.z - z) <= ARRIVAL_HEIGHT
+                and (call.x - position[1]) ^ 2 + (call.y - position[2]) ^ 2 <= ARRIVAL_RADIUS ^ 2 then
                 calls.arrive(call, v)
             end
         end
     end
-    table.sort(attached)
-    if position and units.mappable(v) then positions[cid], sources[cid] = position, v.src end
+    -- Match calls.forUnit, including simultaneous assignments.
+    table.sort(attached, function(a, b)
+        local first, second = calls.active[a].units[cid].attached, calls.active[b].units[cid].attached
+        if first == second then return a > b end
+        return first > second
+    end)
+    return attached
+end
+
+local function row(v, position, z)
+    local cid = v.citizenid
+    local attached = assignments(v, position, z)
     local primary, secondary = units.radio(v.src)
     local gid = memberGroup[cid]
-    local u = {
+    return {
         citizenid = cid, name = v.name, callsign = v.callsign, service = v.service,
-        status = viewers.status(cid), channel = primary, channel2 = secondary,
-        job = v.job, dept = departments[v.job] or v.job:upper(), calls = attached,
-        group = gid, groupLeader = gid == cid or nil,
+        status = viewers.displayStatus(v), channel = primary, channel2 = secondary,
+        job = v.job, dept = departments[v.job] or (v.job or v.service):upper(), calls = attached,
+        group = gid, groupLeader = gid == cid or nil, vehicle = vehicles[v.src] or 0,
     }
-    list[#list + 1] = u
-    counts[v.service] = counts[v.service] + 1
-    return u
 end
 
 function units.clear(src, cid)
-    down[src] = nil
+    down[src], vehicles[src] = nil, nil
     if cid then units.leaveGroup(cid) end
 end
 
-function units.snapshot()
+function units.snapshot(rosterOnly)
     local list, positions, sources = {}, {}, {}
     local counts = { police = 0, ems = 0, hospital = 0, dispatch = 0 }
+    local auto = not rosterOnly and settings.get().autoOnScene
     for _, v in pairs(viewers.current) do
-        local ok, pos, vehicle = pcall(units.position, v)
-        local u = sample(v, ok and pos, list, counts, positions, sources)
-        u.vehicle = vehicle or 0
+        local position, z
+        if not rosterOnly then
+            units.checkIncapacity(v)
+            local active = viewers.displayStatus(v) ~= 'out'
+            local ok, pos, vehicle, height = pcall(units.position, v, auto and active)
+            vehicles[v.src] = ok and vehicle or 0
+            if ok and pos and active then
+                position, z = pos, height
+                if v.service ~= 'hospital' then
+                    positions[v.citizenid], sources[v.citizenid] = pos, v.src
+                end
+            end
+        end
+        list[#list + 1] = row(v, position, z)
+        counts[v.service] = counts[v.service] + 1
     end
     table.sort(list, function(a, b) return (a.callsign or a.name) < (b.callsign or b.name) end)
     return list, counts, positions, sources
@@ -182,7 +236,8 @@ exports('OnDuty', function()
     for src, known in pairs(viewers.current) do
         local v = viewers.same(known)
         if v then
-            v.status = viewers.status(v.citizenid)
+            v.status = viewers.displayStatus(v)
+            v.inProperty = nil
             v.channel, v.channel2 = units.radio(src)
             out[#out + 1] = v
         end

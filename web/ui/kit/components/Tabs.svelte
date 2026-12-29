@@ -21,7 +21,7 @@
     {#if prevKey}<Key>{prevKey}</Key>{/if}
     <div class="list" bind:this={list}>
         {#each tabs as tab (tab.value)}
-            <button class:active={tab.value === value} onclick={() => (value = tab.value)}>{tab.label}</button>
+            <button class={{ active: tab.value === value }} onclick={() => (value = tab.value)}>{tab.label}</button>
         {/each}
     </div>
     {#if nextKey}<Key>{nextKey}</Key>{/if}

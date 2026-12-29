@@ -9,7 +9,7 @@
 </script>
 
 {#snippet hint(h)}
-    <button class="hint" class:clickable={h.onclick} onclick={h.onclick}>
+    <button class={['hint', { clickable: !!h.onclick }]} onclick={h.onclick}>
         <Key>{h.key}</Key>
         <span>{h.label}</span>
     </button>

@@ -9,7 +9,8 @@ local policy = require 'shared.policy'
 local shown, focused, console, adminOpen, readying = false, false, false, false, false
 local popupsOn = true
 local known, popups = {}, {}
-local holdStart, held, lastHit, hitPopup
+local holdStart, held, heldGroup, lastHit, hitPopup
+local hitId = 0
 
 local function send(action, data)
     SendNUIMessage({ action = action, data = data })
@@ -19,10 +20,18 @@ local function tone(name)
     send('tone', { name = name })
 end
 
+local function clearHit(popup)
+    if not popup or hitPopup ~= popup then return end
+    hitPopup = nil
+    if held == popup then held = nil end
+    send('hitClear', { hitId = popup.hitId })
+end
+
 local function preferences(data, persist)
     for _, key in ipairs({ 'muted', 'reader', 'route' }) do
         if type(data[key]) == 'boolean' then state.prefs[key] = data[key] end
     end
+    if not state.prefs.reader then clearHit(hitPopup) end
     state.prefs.volume = policy.int(data.volume, 0, 100) or state.prefs.volume
     state.prefs.readerLimit = policy.int(data.readerLimit, 0, 250) or state.prefs.readerLimit
     local pos = data.readerPos
@@ -79,49 +88,57 @@ local function street(call)
     return call
 end
 
-local function clearPopup(id)
+local function clearPopup(id, expected)
     for i, p in ipairs(popups) do
-        if p.id == id then
+        if p.id == id and (not expected or expected == p) then
             table.remove(popups, i)
+            if held == p then held = nil end
             send('popupClear', { id = id })
             return
         end
     end
 end
 
+local function relevant(call, reason)
+    if reason == 'waiting' then return not call.cleared and call.priority == 1 and not next(call.units) end
+    if reason == 'backup' then return call.backup end
+    if reason == 'handover' then return call.handover end
+    return true
+end
+
+local function refreshPopup(call, old)
+    if old and old.mine ~= call.mine then return clearPopup(call.id) end
+    for _, p in ipairs(popups) do
+        if p.id == call.id and not relevant(call, p.reason) then return clearPopup(call.id) end
+    end
+end
+
 local function clearAll()
     blips.clear()
     units.clear()
-    known, popups, held, lastHit, hitPopup = {}, {}, nil, nil, nil
+    known, popups, held, heldGroup, lastHit, hitPopup = {}, {}, nil, nil, nil, nil
     send('popupClear', {})
 end
 
 local function showPopup(call, reason)
+    if not relevant(call, reason) then return end
     local urgent = call.priority == 1 or reason == 'panic' or reason == 'assigned'
         or reason == 'backup' and call.backup == 'code3'
     if not urgent and (state.prefs.muted or not popupsOn or shown or console) then return end
     clearPopup(call.id)
-    hitPopup = nil
+    held, hitPopup = nil, nil -- the new call replaces the hit hint in the same NUI message
     if #popups >= 3 then clearPopup(popups[#popups].id) end
     local seconds = urgent and 12 or 8
     local hold = reason == 'assigned' and 'decline' or not call.mine and 'attach' or nil
-    local popup = { id = call.id, untilAt = GetGameTimer() + seconds * 1000, hold = hold }
+    local popup = { id = call.id, untilAt = GetGameTimer() + seconds * 1000, hold = hold, reason = reason }
     table.insert(popups, 1, popup)
     local payload = {}
     for k, value in pairs(call) do payload[k] = value end
     payload.reason, payload.hold, payload.seconds = reason, hold, seconds
-    if reason == 'handover' and not call.distance then
-        local p = GetEntityCoords(cache.ped, false)
-        payload.distance = math.floor(math.sqrt((call.x - p.x)^2 + (call.y - p.y)^2))
-    end
     send('popup', payload)
     local named = { assigned = true, panic = true, backup = true, handover = true }
     tone(named[reason] and reason or 'p' .. call.priority)
-    SetTimeout(seconds * 1000, function()
-        for _, p in ipairs(popups) do
-            if popup == p then clearPopup(call.id); return end
-        end
-    end)
+    SetTimeout(seconds * 1000, function() clearPopup(call.id, popup) end)
 end
 
 local function configure(data)
@@ -163,7 +180,7 @@ RegisterNetEvent('blue_dispatch:client:call', function(call, reason)
     local attached = call.mine and (not old or not old.mine)
     blips.route(known, attached and call.id or nil)
     send('call', call)
-    if old and old.mine ~= call.mine then clearPopup(call.id) end
+    refreshPopup(call, old)
     if not reason and not old and not call.mine and call.origin ~= 'unit:' .. state.me.citizenid then
         reason = 'new'
     end
@@ -182,9 +199,13 @@ RegisterNetEvent('blue_dispatch:client:panel', function(name, data)
     if name == 'me' then state.me = data end
     if name == 'units' then units.roster(data) end
     if name == 'hit' then
-        if not state.prefs.reader or state.me.service ~= 'police' then return end
+        if not state.prefs.reader or state.me.service ~= 'police' or not data.plate then return end
         lastHit = data.plate
-        hitPopup = { plate = lastHit, untilAt = GetGameTimer() + 8000, hold = 'hitCall' }
+        hitId = hitId + 1
+        data.hitId = hitId
+        local popup = { hitId = hitId, plate = lastHit, untilAt = GetGameTimer() + 8000, hold = 'hitCall' }
+        held, hitPopup = nil, popup
+        SetTimeout(8000, function() clearHit(popup) end)
         if not data.street or data.street == '' then street(data) end
         tone('plate')
     end
@@ -253,35 +274,54 @@ bind('focus', 'Dispatch mouse', 'F10', function() setVisible(true, not focused) 
 bind('panic', 'Dispatch panic', '', panic)
 bind('console', 'Dispatch console', '', consoleKey)
 bind('backup', 'Dispatch Code 3', '', function() field('backup', { level = 'code3' }) end)
+
+local function callInHit(p)
+    if p.pending then return end
+    p.pending = true
+    if field('hitCall', { plate = p.plate }) then clearHit(p) end
+    p.pending = false
+end
+
 bind('hit', 'Call in latest plate hit', '', function()
+    if hitPopup then return callInHit(hitPopup) end
     if lastHit then field('hitCall', { plate = lastHit }) end
 end)
 
-local function latest()
+-- G always routes a call. Only J can be claimed by a newer plate alert.
+local function latestCall()
+    local now = GetGameTimer()
+    for _, p in ipairs(popups) do
+        if p.untilAt > now and known[p.id] then return p end
+    end
+end
+
+local function holdTarget()
     if hitPopup and state.prefs.reader and hitPopup.untilAt > GetGameTimer() then return hitPopup end
-    local p = popups[1]
-    return p and p.untilAt > GetGameTimer() and known[p.id] and p or nil
+    return latestCall()
 end
 
 bind('popup_gps', 'Route to latest call', 'G', function()
-    local p = latest()
+    local p = latestCall()
     if p and gps(p.id) then lib.notify({ description = 'GPS set to the call.', type = 'inform' }) end
 end)
 
-bind('popup_attach_j', 'Hold to attach or decline', 'J', function()
-    held, holdStart = latest(), GetGameTimer()
+bind('popup_attach_j', 'Hold to attach, decline or call in a plate hit', 'J', function()
+    held, heldGroup, holdStart = holdTarget(), state.me.group, GetGameTimer()
 end, function()
-    local p = held
-    held = nil
-    if not p or p ~= latest() or not p.hold or GetGameTimer() - holdStart < 650 then return end
-    if p.hold == 'hitCall' then
-        if field('hitCall', { plate = p.plate }) and hitPopup == p then hitPopup = nil end
-        return
+    local p, group = held, heldGroup
+    held, heldGroup = nil, nil
+    if not p or p ~= holdTarget() or not p.hold or p.pending or GetGameTimer() - holdStart < 650 then return end
+    if p.hold == 'hitCall' then return callInHit(p) end
+    if p.hold == 'attach' and state.me.group ~= group then
+        return lib.notify({ description = 'Patrol group changed. Hold again to attach.', type = 'inform' })
     end
-    if field(p.hold, { id = p.id, detach = false }) then
-        clearPopup(p.id)
+    p.pending = true
+    local session = known
+    if field(p.hold, { id = p.id, detach = false }) and known == session then
+        clearPopup(p.id, p)
         lib.notify({ description = (p.hold == 'decline' and 'Declined #' or 'Attached to #') .. p.id, type = 'success' })
     end
+    p.pending = false
 end)
 
 RegisterCommand('dispatch', function() if state.onDuty then boardKey() end end, false)
@@ -289,7 +329,7 @@ RegisterCommand('cad', function() if state.onDuty then consoleKey() end end, fal
 RegisterCommand('panic', panic, false)
 RegisterCommand('backup', function(_, args)
     local levels = { ['2'] = 'code2', ['3'] = 'code3', ems = 'ems', police = 'police', clear = 'clear' }
-    field('backup', { level = levels[args[1] or '3'] })
+    field('backup', { level = levels[args[1] or '3'], id = args[2] })
 end, false)
 
 local function on(name, handler)
@@ -400,9 +440,16 @@ on('joinRadio', function(data)
         if data.slot and data.slot ~= 1 then
             return { ok = false, error = 'Dual radio slots require mm_radio' }
         end
-        local ok = pcall(function() exports['pma-voice']:setRadioChannel(data.channel) end)
-        if not ok then return { ok = false, error = 'Radio could not change channels' } end
-        return { ok = true }
+        -- The export only queues a request. The voice server can reject it and keep the old channel.
+        local ok, accepted = pcall(function() return exports['pma-voice']:setRadioChannel(data.channel) end)
+        if not ok or accepted == false then return { ok = false, error = 'Radio could not change channels' } end
+        for attempt = 0, 40 do
+            if GetResourceState('pma-voice') ~= 'started' then break end
+            if tonumber(LocalPlayer.state.radioChannel) == data.channel then return { ok = true } end
+            if attempt == 40 then break end
+            Wait(50)
+        end
+        return { ok = false, error = 'Radio change unconfirmed. Check your channel.' }
     end
     return { ok = false, error = 'Radio unavailable' }
 end)
@@ -437,7 +484,9 @@ on('openMdt', function(data)
     if not result.ok then return result end
     local page
     if data.kind == 'plate' then
-        page = { page = 'vehicle', params = { plate = policy.text(data.value, 12) } }
+        local plate = policy.text(data.value, 17)
+        if not plate or #plate > 16 then return { ok = false, error = 'Select a valid plate' } end
+        page = { page = 'vehicle', params = { plate = plate } }
     elseif data.kind == 'report' and data.callId then
         page = { page = 'report-new', params = { call = tonumber(data.callId) } }
     elseif data.kind == 'medical' then

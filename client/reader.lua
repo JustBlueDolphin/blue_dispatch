@@ -2,9 +2,16 @@
 local state = require 'client.state'
 local policy = require 'shared.policy'
 local unitConvar = GetConvar and GetConvar('blue_dispatch:unit', ''):lower() or ''
-local hud = unitConvar == '' and (LoadResourceFile('blue_hud', 'configs/config.lua') or '') or ''
-local mph = unitConvar == 'kmh' and false or (unitConvar == 'mph' and true or not hud:match('useMPH%s*=%s*false'))
-local unit, factor = mph and 'mph' or 'kmh', mph and 2.23694 or 3.6
+local unit, factor
+if unitConvar == 'kmh' then
+    unit, factor = 'kmh', 3.6
+elseif unitConvar == 'mph' then
+    unit, factor = 'mph', 2.23694
+else
+    local hud = LoadResourceFile('blue_hud', 'configs/config.lua') or ''
+    local metric = hud:match('useMPH%s*=%s*false')
+    unit, factor = metric and 'kmh' or 'mph', metric and 3.6 or 2.23694
+end
 local helicopters = {}
 for _, name in ipairs({ 'polmav', 'onx_polmav', 'onx_polmav2', 'onx_polcon' }) do
     helicopters[joaat(name)] = true
@@ -59,12 +66,12 @@ RegisterNetEvent('blue_dispatch:client:reads', function(id, history)
     state.send('reads', reads)
 end)
 
-RegisterNetEvent('blue_dispatch:client:reading', function(id, netId, plate, flags, smog, hold, read)
+RegisterNetEvent('blue_dispatch:client:reading', function(id, netId, plate, flags, smog, hold, read, stolenUnknown)
     if source ~= 65535 or not belongs(id) then return end
     -- Cars can cross while an export is yielding. No flags, hold or smog may transfer between plates.
     for _, row in pairs(rows) do
         if row.netId == netId and row.plate == plate then
-            row.flags, row.smog = flags, smog
+            row.flags, row.smog, row.stolenUnknown = flags, smog, stolenUnknown
             local now = GetGameTimer()
             if hold > 0 and (row.untilAt or 0) <= now then row.untilAt = now + hold * 1000 end
         end
@@ -131,7 +138,7 @@ local function display(side)
     end
     return {
         plate = row.plate, model = row.model, color = row.color, at = row.at,
-        speed = row.speed, locked = hold, flags = row.flags, smog = row.smog,
+        speed = row.speed, locked = hold, flags = row.flags, smog = row.smog, stolenUnknown = row.stolenUnknown,
     }
 end
 

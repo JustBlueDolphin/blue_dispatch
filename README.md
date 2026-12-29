@@ -35,11 +35,19 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
   - **Plate Scanner (top-right):** Front/rear ALPR readout with San Andreas plate visual, speed & smog rating, flagged alerts, `Run Plate` lookup, and scan log. Shows as a compact floating reader when driving with the board closed.
   - **Radio Channels (middle-right):** Active radio channels, linked active call badges, unit counts, and 1-click Radio 1 / Radio 2 tuning.
   - **Available Units (bottom-right):** Job filter, service counts, quick `10-8` / `10-76` / `10-97` / `10-6` / `10-7` status toggles, and **Patrol Unit Groups** (ride-along partners).
-- **Patrol Unit Groups (Ride-Along):** Click or right-click any officer of your service in **Available Units** and pick **Join unit** (up to 4 officers). Joining auto-attaches you to the group's active calls, and whenever anyone in the group attaches or detaches from a call, the whole group connects or disconnects together.
+- **Patrol groups** let up to four officers or medics of the same service ride together. Right-click a partner under **Available Units** and choose **Join unit**. You join their current calls if eligible. Any member can attach or detach the crew. Dispatchers and supervisors can also change one officer's assignment. A full call rejects the whole group, and a medic must finish an active handover before the crew can detach.
 - **Right-click context menus:** Right-click call cards, units, radio channels, the plate scanner, or panel headers for fast actions (Attach/Detach, GPS, Backup, MDT Report, Edit, Share, Merge, Close, Join Unit, Join Radio, Panic, Broadcast, Wanted/BOLOs, Hospital Beds, Alert Preferences).
 - **Full CAD Console (`/cad`):** Live pan/zoom Los Santos map with unit & call markers, drag-and-drop unit assignment, call history search, Wanted/BOLO board, and shift statistics.
 - **911 / 311 & Phone App:** Citizens can use `/911`, `/311`, or the built-in Emergency app (auto-registered when `qbx_phone` is running) with optional anonymous reporting, live call progress, and follow-up messages.
 - **Automatic schema setup:** Creates and updates its own `blue_dispatch_*` tables automatically on startup via `oxmysql`.
+
+## Using the board
+
+- Expand an incident to read the complete report and the latest 12 caller updates. An unread count marks new information. Older messages stay in the archived call log.
+- **10-97** means on scene. **Code 4** means someone explicitly signalled enough units. For map or waypoint pins without a known height, aircraft and known private interiors, mark arrival manually. Automatic arrival requires a slow ground approach within 60 m horizontally and 8 m vertically.
+- Use the backup picker if you have several incidents. Clearing standalone backup or panic closes that request. Clearing backup on an ordinary incident restores its underlying priority. A fresh emergency can escalate it again.
+- The medic carrying the patient selects **Announce patient**, then **Complete handover** or **Cancel transport** on that incident. An active handover keeps the patient on Incoming across other assignments. Police see the destination on shared calls. The condition and handover note stay with EMS, hospital and dispatch.
+- Plate lookups stay on screen until **Return to live**. Use alert preferences to position the floating reader. Cached wanted records are marked during an outage. A missing stolen status means the status is unknown.
 
 ## Installation
 
@@ -54,11 +62,21 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
    ```cfg
    add_ace group.admin blue_dispatch.admin allow
    ```
-5. *(Optional)* Set speed reader units (`mph` default, or `kmh`):
+5. Optionally set the speed reader to `mph` or `kmh`. If unset, the reader follows the Blue HUD configuration and defaults to mph.
    ```cfg
    setr blue_dispatch:unit mph
    ```
 6. Start the server and run `/dispatchadmin` in-game to configure dispatcher jobs, trusted alert producer resources, radio channel names, quiet zones, alert cooldowns, and auto-close timers.
+
+### Updating an existing server
+
+Back up the resource and database together. Start the updated resource once with schema upgrade permissions. It adds the nullable `runtime_state` column and missing indexes automatically. No manual SQL import is required.
+
+Schedule the restart between shifts. Open calls, caller updates, outcomes and unit history survive. Active assignments and handovers end on restart. Rejoin open calls and announce any ongoing transfers again. The updated ambulance integration restores occupied beds. Bed notes are temporary.
+
+Older standalone alarms that were already marked Code 4 stay on the board for review without resuming alerts or following the officer. New standalone alarms close on Code 4.
+
+If a save is pending, check the call before repeating the action. Dispatch retries failed writes and keeps a recovery journal in server resource KVP. Preserve that storage when moving the server. If another administrator saves first, review their changed fields in `/dispatchadmin` before resubmitting.
 
 ## Optional integrations
 
@@ -71,8 +89,9 @@ All optional integrations are detected automatically at runtime via `GetResource
 | `mm_radio` | Dual-slot radio tuning from Radio Channels & Units (falls back to single-channel `pma-voice` if absent) |
 | `pma-voice` | Single-channel radio tuning when `mm_radio` is not installed |
 | `qbx_phone` | Registers the citizen Emergency 911/311 app, caller ID lookup, and 911 text replies |
-| `qbx_ambulancejob` | Live hospital bed board, patient transport handovers, and medic panic alerts |
-| `qbx_medical` | Automatic person-down / officer-down alerts on laststand |
+| `qbx_ambulancejob` | Bed board, handovers and medic panic. Full manual placement, medic placement and restart recovery require the occupancy event and snapshot in the [integration contract](docs/CONTRACT.md#server-integrations). Legacy installations keep their existing entry and exit events. |
+| `qbx_medical` | Automatic person-down and officer-down alerts on laststand. The server revive event separates successive incidents. |
+| `blue_k9` | The updated tracking integration uses known crime scene positions and skips routine police calls. |
 | `qbx_police` | Officer panic alerts (`police:server:policeAlert`) |
 | `blue_mechanic` | Vehicle smog band warnings on the plate reader |
 | `xt-prison` | Automatic Bolingbroke prison break alerts |
@@ -86,10 +105,10 @@ All keybinds are registered through `ox_lib` and can be remapped in FiveM's Key 
 | `F9` | Toggle field dispatch board |
 | `F10` | Toggle mouse cursor on the field board (`Esc` releases) |
 | `/cad` | Open full-screen CAD console |
-| `G` | Set GPS waypoint to latest popup call |
-| Hold `J` | Attach to latest popup call, decline an assignment, or create a call from a plate hit |
+| `G` | Route to the latest visible popup call, even when a plate hit appears |
+| Hold `J` | Perform the displayed action. A changed target cancels the hold. |
 | `[` / `]` | Toggle plate reader / lock or release scanned rows |
-| `/backup <2\|3\|ems\|police\|clear>` | Request or clear backup |
+| `/backup <2\|3\|ems\|police\|clear> [call ID]` | Request or clear backup. For example, `/backup clear 42` resolves the request on call 42. |
 | `/panic` | Trigger moving Code 3 panic alarm |
 | `/911 <msg>` / `/311 <msg>` | Citizen emergency / non-emergency call |
 | `/dispatchadmin` | Open server-wide dispatch settings (requires `blue_dispatch.admin` ACE) |
@@ -114,6 +133,8 @@ npm run dev      # interactive browser preview with mock data (?view=police&tool
 npm test         # run state reducer unit tests
 npm run build    # rebuild web/build/
 ```
+
+From the resource root, run `lua5.4 test/roster_test.lua` and `lua5.4 test/beds_test.lua` for offline roster, arrival, handover and bed recovery checks.
 
 ## Licence
 

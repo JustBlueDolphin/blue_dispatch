@@ -78,7 +78,7 @@
                         <thead><tr><th>Call</th><th>Incident</th><th>Service</th><th>Result</th><th>Response</th><th>Closed</th></tr></thead>
                         <tbody>
                             {#each rows as row (row.id)}
-                                <tr class:current={row.id===call?.id}>
+                                <tr class={{ current: row.id === call?.id }}>
                                     <td><button class="inline-action num" onclick={()=>open(row)}>#{row.id}</button></td>
                                     <td><button class="text-left" onclick={()=>open(row)}><b>{row.title}</b><p class="sub">{row.code} · {locationLabel(row)}</p></button></td>
                                     <td>{SERVICE_LABEL[row.service]}</td><td class="capitalize">{row.outcome || '—'}</td>

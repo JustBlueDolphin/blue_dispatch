@@ -8,18 +8,20 @@
     const slots = $derived([board.me.channel || 0, board.me.channel2 || 0])
     let busy = $state(false)
 
-    // Map each radio channel to the highest-priority active call whose attached units are on it
-    const callByChannel = $derived.by(() => {
+    // A shared channel can have several incidents, even for a single crew.
+    const callsByChannel = $derived.by(() => {
         const map = new Map()
         const unitMap = new Map(board.units.list.map(u => [u.citizenid, u]))
         for (const call of board.calls) {
+            const channels = new Set()
             for (const assigned of call.units) {
                 const u = unitMap.get(assigned.citizenid)
-                for (const ch of [u?.channel, u?.channel2]) {
-                    if (!ch) continue
-                    const prev = map.get(ch)
-                    if (!prev || call.priority < prev.priority) map.set(ch, call)
-                }
+                if (u?.channel) channels.add(u.channel)
+                if (u?.channel2) channels.add(u.channel2)
+            }
+            for (const channel of channels) {
+                if (!map.has(channel)) map.set(channel, [])
+                map.get(channel).push(call)
             }
         }
         return map
@@ -39,32 +41,35 @@
     }
 
     function openChannelMenu(e, ch, linked) {
+        const { channel } = ch
+        const before = [...slots]
+        const radioItems = before.map((current, i) => {
+            const active = current === channel
+            const slot = i + 1
+            return {
+                icon: 'tower',
+                label: active ? 'Leave Radio ' + slot : 'Join on Radio ' + slot,
+                hint: 'R' + slot,
+                active,
+                disabled: busy || before[1 - i] === channel,
+                valid: () => !busy && board.radio.some(row => row.channel === channel) &&
+                    before.every((value, index) => slots[index] === value),
+                action: () => change(active ? 0 : channel, slot),
+            }
+        })
         openMenu(e, {
-            title: `Channel ${ch.channel}`,
+            title: `Channel ${channel}`,
             subtitle: `${ch.name || 'Radio channel'} · ${ch.count} ${ch.count === 1 ? 'unit' : 'units'}`,
             items: [
-                {
-                    icon: 'tower',
-                    label: slots[0] === ch.channel ? 'Leave Radio 1' : 'Join on Radio 1',
-                    hint: 'R1',
-                    active: slots[0] === ch.channel,
-                    disabled: busy || slots[1] === ch.channel,
-                    action: () => change(slots[0] === ch.channel ? 0 : ch.channel, 1),
-                },
-                {
-                    icon: 'tower',
-                    label: slots[1] === ch.channel ? 'Leave Radio 2' : 'Join on Radio 2',
-                    hint: 'R2',
-                    active: slots[1] === ch.channel,
-                    disabled: busy || slots[0] === ch.channel,
-                    action: () => change(slots[1] === ch.channel ? 0 : ch.channel, 2),
-                },
-                linked && { divider: true },
-                linked && {
+                ...radioItems,
+                linked.length && { divider: true },
+                ...linked.map(({ id, code }) => ({
                     icon: 'bell',
-                    label: `View linked call (${linked.code} · #${linked.id})`,
-                    action: () => choose(linked.id),
-                },
+                    label: `View linked call #${id} · ${code}`,
+                    valid: () => board.radio.some(row => row.channel === channel) &&
+                        callsByChannel.get(channel)?.some(call => call.id === id),
+                    action: () => choose(id),
+                })),
             ],
         })
     }
@@ -87,19 +92,19 @@
 
     <div class="scroll ch-list">
         {#each board.radio as ch (ch.channel)}
-            {@const linked = callByChannel.get(ch.channel)}
-            {@const slotIdx = slots.indexOf(ch.channel)}
-            {@const tone = linked ? PRIORITY_TONE[linked.priority] : slotIdx >= 0 ? 'blue' : 'grey'}
+            {const linked = $derived(callsByChannel.get(ch.channel) ?? [])}
+            {const slotIdx = $derived(slots.indexOf(ch.channel))}
+            {const tone = $derived(linked.length === 1 ? PRIORITY_TONE[linked[0].priority] : slotIdx >= 0 ? 'blue' : 'grey')}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="ch-row" class:joined={slotIdx >= 0} style="--tone:var(--tone-{tone})" oncontextmenu={(e) => openChannelMenu(e, ch, linked)}>
+            <div class={['ch-row', { joined: slotIdx >= 0 }]} style="--tone:var(--tone-{tone})" oncontextmenu={(e) => openChannelMenu(e, ch, linked)}>
                 <span class="ch-rail"></span>
                 <span class="ch-num">{ch.channel}</span>
-                <div class="ch-main">
-                    {#if linked}
-                        <span class="code-pill">{linked.code}</span>
+                <button class="ch-main" aria-haspopup="menu" title="Radio options and linked calls" onclick={(e) => openChannelMenu(e, ch, linked)}>
+                    {#if linked.length}
+                        <span class="code-pill">{linked.length === 1 ? linked[0].code : linked.length + ' calls'}</span>
                     {/if}
                     <span class="ch-name truncate">{ch.name || `Channel ${ch.channel}`}</span>
-                </div>
+                </button>
                 <span class="unit-count">{ch.count} {ch.count === 1 ? 'UNIT' : 'UNITS'}</span>
                 <button
                     class="ch-action"

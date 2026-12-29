@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { initial, receive, nearest, watch, finishLog } from '../src/lib/messages.js'
+import { initial, receive, nearest, watch, finishLog, expireNotifications, popupTargets, draftKey } from '../src/lib/messages.js'
 
 function setup(role = 'dispatch') {
     const b = initial()
@@ -22,6 +22,20 @@ test('empty Lua lists, partial snapshots and old settings', () => {
         assert.equal(b.admin.supervisorGrade, 3)
         assert.deepEqual(b.admin.quietZones, [])
     }
+})
+
+test('late hospital startup and a new stay in the same bed', () => {
+    const { b, send } = setup('ems')
+    const bed = { index: 1, patient: { citizenid: 'C' }, since: 20 }
+    const snapshot = { locations: [{ id: 'p', x: 10, y: 12 }], hospitals: [{ id: 'p', beds: [bed] }] }
+    send('beds', snapshot)
+    assert.equal(b.hospitals[0].id, 'p')
+    b.bedDrafts[draftKey('p', bed)] = { text: 'first stay' }
+    send('beds', snapshot)
+    assert.equal(b.bedDrafts[draftKey('p', bed)].text, 'first stay')
+    bed.since = 30
+    send('beds', snapshot)
+    assert.deepEqual(b.bedDrafts, {})
 })
 
 test('no street incident on the hospital board', () => {
@@ -50,7 +64,7 @@ test('close during detail, late log, logout, bed replacement and popup stack', (
     send('log', { id: 8, entry: { at: 12, kind: 'note', text: 'new' } })
     finishLog(b, next, { ok: true, log: [{ at: 11, text: 'first' }] })
     assert.deepEqual(b.log.map(e => e.text), ['first', 'new'])
-    b.bedDrafts['p:1:C'] = { text: 'private' }
+    b.bedDrafts[draftKey('p', { index: 1, patient: { citizenid: 'C' } })] = { text: 'private' }
     send('beds', { hospitals: [{ id: 'p', beds: [{ index: 1, patient: { citizenid: 'other' } }] }] })
     assert.deepEqual(b.bedDrafts, {})
     for (let i = 0; i < 14; i++) send('hit', { plate: 'CAR' + i })
@@ -119,8 +133,129 @@ test('an urgent popup wins the key hint over a previous plate hit and survives a
     assert.equal(b.hit,null)
     assert.equal(b.hits[0].kind,'warrant')
     assert.equal(b.popups[0].reason,'panic')
+    assert.deepEqual(popupTargets(b), { gps: b.popups[0], hold: b.popups[0] })
     send('call',{id:13,status:'closed'})
     assert.equal(b.popups.length,0)
+})
+
+test('a newer hit leaves the GPS call intact and only the consumed hit loses its J hint', () => {
+    const { b, send } = setup('police')
+    send('prefs', { muted: true })
+    send('popup', { id: 12, reason: 'assigned', mine: true, hold: 'decline' })
+    send('popup', { id: 13, reason: 'panic', priority: 1, hold: 'attach' })
+    for (const hitId of [1, 2]) send('hit', { plate: 'TEST', hitId })
+    send('hitClear', { hitId: 1 })
+    assert.equal(b.hit.hitId, 2)
+    assert.equal(popupTargets(b).gps.id, 13)
+    assert.equal(popupTargets(b).hold.hitId, 2)
+    send('hitClear', { hitId: 2 })
+    assert.equal(b.hit, null)
+    assert.equal(b.hits.length, 2)
+    assert.equal(popupTargets(b).hold.hold, 'attach')
+    send('popupClear', { id: 13 })
+    assert.equal(popupTargets(b).hold.hold, 'decline')
+    send('hit', { plate: 'SECOND', hitId: 3 })
+    send('popupClear', {})
+    assert.equal(b.hit, null)
+    assert.deepEqual(b.popups, [])
+})
+
+test('waiting notices use live call metadata without restarting timers and disappear on response', () => {
+    const { b, send } = setup()
+    const call = { id: 21, title: 'First title', street: 'Alta', priority: 1, units: {}, vehicle: { plate: 'OLD' } }
+    send('popup', { ...call, reason: 'waiting', hold: 'attach', seconds: 12 })
+    const expires = b.popups[0].expires
+    send('call', { ...call, title: 'Corrected', street: 'Power', vehicle: {} })
+    assert.equal(b.popups[0].title, 'Corrected')
+    assert.equal(b.popups[0].street, 'Power')
+    assert.equal(b.popups[0].vehicle, null)
+    assert.equal(b.popups[0].reason, 'waiting')
+    assert.equal(b.popups[0].hold, 'attach')
+    assert.equal(b.popups[0].expires, expires)
+    send('call', { ...call, units: [{ citizenid: 'partner' }] })
+    assert.deepEqual(b.popups, [])
+    send('popup', { ...call, reason: 'waiting' })
+    send('calls', [{ ...call, priority: 2 }])
+    assert.deepEqual(b.popups, [])
+    send('popup', { ...call, reason: 'waiting' })
+    send('call', { ...call, cleared: true })
+    send('popup', { ...call, reason: 'waiting', cleared: true })
+    send('popup', { ...call, reason: 'waiting', units: [{ citizenid: 'partner' }] })
+    assert.deepEqual(popupTargets(b), { gps: null, hold: null })
+})
+
+test('snapshots refresh and retire notices, including superseded assignments and cleared backup', () => {
+    const { b, send } = setup()
+    send('popup', { id: 1, reason: 'assigned', mine: true, hold: 'decline' })
+    send('popup', { id: 2, reason: 'backup', backup: 'code3' })
+    send('popup', { id: 3, reason: 'handover', handover: { hospital: 'pillbox' } })
+    send('calls', [{ id: 1, mine: false }, { id: 2 }, { id: 3, handover: { hospital: 'sandy' } }])
+    assert.deepEqual(b.popups.map(p => p.id), [3])
+    assert.equal(b.popups[0].handover.hospital, 'sandy')
+    send('call', { id: 3 })
+    assert.deepEqual(b.popups, [])
+})
+
+test('a plate notice expires independently of an urgent call and a broadcast', () => {
+    const { b, send } = setup('police')
+    send('popup', { id: 9, reason: 'panic', priority: 1, hold: 'attach', seconds: 12 })
+    send('hit', { plate: 'NEW' })
+    send('broadcast', { text: 'Briefing' })
+    expireNotifications(b, b.hit.expires)
+    assert.equal(b.hit, null)
+    assert.equal(b.popups[0].id, 9)
+    assert.equal(b.broadcast.text, 'Briefing')
+    expireNotifications(b, b.popups[0].expires)
+    assert.equal(b.broadcast, null)
+    assert.deepEqual(b.popups, [])
+})
+
+test('caller messages normalise Lua lists and read markers belong to one call and session', () => {
+    const { b, send } = setup()
+    const update = { at: 101, text: 'Use the east gate', seq: 7 }
+    send('calls', [{ id: 3, callerUpdates: { 1: { ...update, who: 'caller' } } }, { id: 4, callerUpdates: {} }])
+    assert.deepEqual(b.calls.map(c => c.callerUpdates), [[update], []])
+    b.seenCallerUpdates = { 3: 7, 4: 5 }
+    send('call', { id: 3, callerUpdates: [update, { at: '102', text: 'Behind the loading dock', seq: '8' }] })
+    assert.equal(b.calls[0].callerUpdates[1].seq, 8)
+    assert.equal(b.seenCallerUpdates[3], 7)
+    send('calls', [b.calls[0]])
+    assert.deepEqual(b.seenCallerUpdates, { 3: 7 })
+    send('call', { id: 3, status: 'closed' })
+    assert.deepEqual(b.seenCallerUpdates, {})
+    b.seenCallerUpdates[3] = 7
+    send('popup', { id: 3 })
+    send('me', { citizenid: 'other', service: 'police' })
+    assert.deepEqual(b.seenCallerUpdates, {})
+    assert.deepEqual(b.popups, [])
+    send('logout')
+    send('me', { citizenid: 'other', service: 'police' })
+    send('calls', [{ id: 3, callerNumber: '555-0000' }])
+    send('call', { id: 4, callerNumber: '555-0001' })
+    send('popup', { id: 3 })
+    send('hit', { plate: 'LATE' })
+    assert.equal(b.me, null)
+    assert.deepEqual(b.calls, [])
+    assert.equal(b.hit, null)
+    assert.deepEqual(b.popups, [])
+})
+
+test('reader placement ends on loss of focus, visibility, reader, or session', () => {
+    for (const [action, data] of [
+        ['visible', { shown: true, focus: false }], ['visible', { shown: false }],
+        ['reader', { shown: false }], ['prefs', { reader: false }], ['console', { shown: true }],
+        ['admin', {}], ['logout'], ['init', { me: { citizenid: 'next', service: 'police' } }],
+    ]) {
+        const { b, send } = setup('police')
+        send('visible', { shown: true, focus: true })
+        send('reader', { shown: true })
+        assert.equal(b.positionReader, false)
+        b.positionReader = true
+        send('reader', { shown: true, own: 35 })
+        assert.equal(b.positionReader, true)
+        send(action, data)
+        assert.equal(b.positionReader, false, action)
+    }
 })
 
 test('settings keep saved zeroes, disabled alerts, lists and radio decimals',()=>{

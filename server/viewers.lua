@@ -5,9 +5,37 @@ local policy = require 'shared.policy'
 
 local viewers = {}
 
----Last resolved viewer per source, refreshed by the board loop every two seconds.
+---Only verified recipients belong here. Calls, log entries and positions all use this table.
 ---@type table<integer, Viewer>
 viewers.current = {}
+
+---@type table<integer, {viewer: Viewer, since: integer, assignment: table|false|nil}>
+viewers.paused = {}
+---@type table<integer, string|true> old character, or true if unknown, until the next login
+viewers.unloading = {}
+
+function viewers.suspend(src)
+    local v = viewers.current[src]
+    if not v then return end
+    viewers.current[src] = nil
+    viewers.paused[src] = { viewer = v, since = os.time() }
+end
+
+function viewers.suspended(citizenid)
+    for _, pending in pairs(viewers.paused) do
+        if pending.viewer.citizenid == citizenid then return true end
+    end
+    return false
+end
+
+function viewers.last(src)
+    local pending = viewers.paused[src]
+    return viewers.current[src] or pending and pending.viewer
+end
+
+function viewers.sameUnit(a, b)
+    return a.citizenid == b.citizenid and a.service == b.service and a.job == b.job
+end
 
 ---@type table<string, string> citizenid -> status value
 local statuses = {}
@@ -28,6 +56,7 @@ VALID.dispatch = VALID.police
 ---@field grade integer
 ---@field canAssign boolean
 ---@field job string
+---@field inProperty boolean?
 
 ---Calls a qbx_core export, guarded like every other resource (owner rule). nil when qbx_core is down or errors.
 function viewers.core(name, ...)
@@ -46,7 +75,17 @@ end
 ---@return table? PlayerData
 function viewers.player(src)
     local player = viewers.core('GetPlayer', src)
-    return player and player.PlayerData
+    local data = type(player) == 'table' and player.PlayerData
+    if type(data) ~= 'table' or type(data.citizenid) ~= 'string' or data.citizenid == ''
+        or (data.source and tonumber(data.source) ~= src) then
+        viewers.suspend(src)
+        return nil
+    end
+    -- Qbox still returns the outgoing character between unload and unregister.
+    local old = viewers.unloading[src]
+    if old == true or old == data.citizenid then return nil end
+    if old then viewers.unloading[src] = nil end -- a different character has taken this source
+    return data
 end
 
 ---The MDT owns callsigns and publishes them in a state bag. qbx's own metadata is the fallback: /callsign saves a number.
@@ -55,20 +94,27 @@ end
 ---@return string?
 function viewers.callsign(src, data)
     local value = Player(src).state.mdtCallsign
-    if type(value) ~= 'string' and type(value) ~= 'number' then value = data.metadata.callsign end
+    if type(value) ~= 'string' and type(value) ~= 'number' then value = data.metadata and data.metadata.callsign end
     local callsign = policy.text(tostring(value or ''), 16)
     if callsign ~= 'NO CALLSIGN' then return callsign end
 end
 
----Reads the player's job now. nil when they're not an on-duty unit.
+---Board reconciliation can retry a paused source. An incomplete lookup is not proof of duty-off.
 ---@param src integer
 ---@return Viewer?
-function viewers.resolve(src)
+---@return boolean? unavailable
+function viewers.lookup(src)
     local data = viewers.player(src)
-    if not data then return nil end
+    if not data then return nil, true end
 
     local job = data.job
-    if not job or not job.onduty then return nil end
+    if type(job) ~= 'table' or type(job.onduty) ~= 'boolean' then return nil, true end
+    if not job.onduty then return nil end
+    if type(data.charinfo) ~= 'table' or (data.metadata and type(data.metadata) ~= 'table')
+        or (job.name ~= nil and type(job.name) ~= 'string')
+        or (job.name == nil and type(job.type) ~= 'string') then return nil, true end
+    local previous = viewers.last(src)
+    if previous and previous.job and not job.name then return nil, true end
 
     local service
     if job.name == 'hospital' then
@@ -82,7 +128,7 @@ function viewers.resolve(src)
     end
     if not service then return nil end
 
-    local grade = tonumber(job.grade and job.grade.level) or 0
+    local grade = tonumber(type(job.grade) == 'table' and job.grade.level) or 0
     return {
         src = src,
         grade = grade, canAssign = service == 'dispatch' or grade >= settings.get().supervisorGrade,
@@ -91,7 +137,20 @@ function viewers.resolve(src)
         callsign = viewers.callsign(src, data),
         service = service,
         job = job.name,
+        inProperty = data.metadata and data.metadata.currentPropertyId and true or nil,
     }
+end
+
+---A ready callback, export or delayed action must not bypass a failed roster check.
+function viewers.resolve(src)
+    if viewers.paused[src] then return nil end
+    local v = viewers.lookup(src)
+    local known = viewers.current[src]
+    if known and (not v or not viewers.sameUnit(known, v)) then
+        viewers.suspend(src)
+        return nil
+    end
+    return v
 end
 
 ---@param citizenid string
@@ -100,11 +159,16 @@ function viewers.status(citizenid)
     return statuses[citizenid] or 'available'
 end
 
+-- The state bag can change between regular samples. Never advertise a down unit as available.
+function viewers.displayStatus(v)
+    return Player(v.src).state.isDead and 'out' or viewers.status(v.citizenid)
+end
+
 ---@param v Viewer
 ---@param value string
 ---@return boolean
 function viewers.setStatus(v, value)
-    if not VALID[v.service][value] then return false end
+    if not VALID[v.service][value] or (value ~= 'out' and Player(v.src).state.isDead) then return false end
     statuses[v.citizenid] = value
     Player(v.src).state:set('dispatchStatus', value, true)
     return true
@@ -131,7 +195,7 @@ end
 
 function viewers.same(v)
     local now = viewers.resolve(v.src)
-    return now and now.citizenid == v.citizenid and now.service == v.service and now.job == v.job and now
+    return now and viewers.sameUnit(v, now) and now
 end
 
 function viewers.name(v)

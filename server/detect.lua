@@ -131,7 +131,7 @@ local function scene(kind, p)
     for _, call in pairs(calls.active) do
         local key = call.incidentKey
         -- Ten minutes without news: a new incident gets its own call, with sound and popup.
-        if key and key:sub(1, #prefix) == prefix and os.time() - call.updated < 600
+        if key and key:sub(1, #prefix) == prefix and os.time() - (call.lastReportAt or call.created) < 600
             and distance2(spots[call] or call, p) <= 100^2 then return key end
     end
     serial = serial + 1
@@ -153,7 +153,7 @@ local function publish(report)
     local ok, call = pcall(calls.create, {
         service = 'police', shared = kind == 'crash' or kind == 'explosion', origin = 'auto:' .. kind,
         title = def.label, code = def.code, priority = def.priority, description = report.description,
-        coords = coords, radius = radius, key = key, lifetime = true, moves = kind == 'reckless',
+        coords = coords, sceneCoords = p, radius = radius, key = key, lifetime = true, moves = kind == 'reckless',
     })
     if ok and call then
         spots[call] = kind == 'reckless' and p or spots[call] or inserting[key] or p

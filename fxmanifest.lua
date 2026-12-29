@@ -6,7 +6,7 @@ use_experimental_fxv2_oal 'yes'
 name 'blue_dispatch'
 author 'JustBlueDolphin'
 description 'Police, EMS and hospital dispatch: 4-panel HUD, full CAD console, patrol unit groups, ALPR plate scanner, radio channels, bed board and 911/311'
-version '2.0.0'
+version '2.0.1'
 repository 'https://github.com/JustBlueDolphin/blue_dispatch'
 
 shared_script '@ox_lib/init.lua'

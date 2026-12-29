@@ -22,7 +22,9 @@
     const base = $derived(Math.max(.1,Math.min(width/2950,height/2350)))
     const scale = $derived(base*zoom)
     const selected = $derived(board.calls.find(c=>c.id===board.selected))
-    const placing = $derived(board.moving || board.form?.place==='map')
+    const moving = $derived(board.edit && board.edit.id === selected?.id && board.me.canAssign &&
+        selected?.canEdit && !selected.tracker && !selected.follows)
+    const placing = $derived(moving || board.form?.place==='map')
     const sx = x => width/2 + (x-cx)*scale
     const sy = y => height/2 - (y-cy)*scale
     const inside = (x,y,r=75) => Number.isFinite(x) && Number.isFinite(y) && sx(x)>-r && sx(x)<width+r && sy(y)>-r && sy(y)<height+r
@@ -95,12 +97,16 @@
             magnify(e.deltaY>0?1/1.25:1.25,e.clientX-r.left,e.clientY-r.top)
         }
         node.addEventListener('wheel',wheel,{passive:false})
-        return {destroy:()=>node.removeEventListener('wheel',wheel)}
+        return ()=>node.removeEventListener('wheel',wheel)
     }
     function down(e) {
         if(e.button!==0 || e.target.closest('button')) return
         drag={x:e.clientX,y:e.clientY,cx,cy,moved:false}
         map.setPointerCapture(e.pointerId)
+    }
+    function dropTarget(e) {
+        const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-call]')
+        return hit ? Number(hit.dataset.call) : null
     }
     function pointerMove(e) {
         if(!drag) return
@@ -110,8 +116,7 @@
         if(drag.cid) {
             drag.dx=dx
             drag.dy=dy
-            const hit=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-call]')
-            over=hit ? +hit.dataset.call : null
+            over=dropTarget(e)
         } else centre(drag.cx-dx/scale,drag.cy+dy/scale)
     }
     function up(e) {
@@ -119,7 +124,12 @@
         const d=drag
         drag=null
         if(d.cid) {
-            if(d.moved && over) assign(over,d.cid)
+            if(d.moved && over) {
+                const target = dropTarget(e)
+                if (target === over && board.me.canAssign && board.calls.some(c => c.id === target)) {
+                    assign(target, d.cid)
+                } else say('Drop target changed. Drag the unit to #' + over + ' again.', true)
+            }
             else if(!d.moved) choose(null,board.unit===d.cid?null:d.cid)
             over=null
             return
@@ -129,7 +139,8 @@
         const x=Math.round(cx+(e.clientX-rect.left-width/2)/scale)
         const y=Math.round(cy-(e.clientY-rect.top-height/2)/scale)
         if (x< -6000 || x>8000 || y< -6000 || y>9000) return say('Choose a point inside the dispatch area',true)
-        if (board.creating || board.moving) {
+        if (board.edit && !moving) return say('Finish editing the call before placing a new one.', true)
+        if (board.creating || moving) {
             board.point={x,y}
             if(board.form) board.form.place='map'
         } else createAt({x,y})
@@ -149,7 +160,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="map" class:placing class:dense class:panning={drag?.moved} use:wheelable bind:this={map} bind:clientWidth={width} bind:clientHeight={height}
+<div class={['map', { placing, dense, panning: drag?.moved }]} {@attach wheelable} bind:this={map} bind:clientWidth={width} bind:clientHeight={height}
     onpointerdown={down} onpointermove={pointerMove} onpointerup={up} onpointercancel={()=>{drag=null;over=null}}>
     <div class="atlas">
         {#each activeTiles as tile (tile.src)}
@@ -159,14 +170,14 @@
     </div>
     {#each board.hospitals as h (h.id)}
         {#if inside(h.x,h.y)}
-            <div class="anchor hospital" class:offset={atHospital(h)} style:transform={transform(h.x,h.y)}><span><Icon name="medical" size={17}/></span>
+            <div class={['anchor hospital', { offset: atHospital(h) }]} style:transform={transform(h.x,h.y)}><span><Icon name="medical" size={17}/></span>
                 {#if !atHospital(h) && labels.has('h'+h.id)}<b class={labels.get('h'+h.id)}>{h.label}</b>{/if}
             </div>
         {/if}
     {/each}
     {#each calls as c (c.id)}
-        {@const active = board.selected===c.id || over===c.id}
-        <div class="anchor incident" class:active style:transform={transform(c.x,c.y)} style="--ink:var(--tone-{PRIORITY_TONE[c.priority]})">
+        {const active = $derived(board.selected===c.id || over===c.id)}
+        <div class={['anchor incident', { active }]} style:transform={transform(c.x,c.y)} style="--ink:var(--tone-{PRIORITY_TONE[c.priority]})">
             {#if c.radius}<div class="radius" style:width={2*c.radius*scale+'px'} style:height={2*c.radius*scale+'px'}></div>{/if}
             <button data-call={c.id} aria-label="Call #{c.id} {c.title}" title="#{c.id} · {c.title}" onclick={()=>choose(c.id)}
                 ondragover={e=>{if(board.me.canAssign){e.preventDefault();over=c.id}}} ondragleave={()=>over=null} ondrop={e=>drop(e,c.id)}>
@@ -176,11 +187,11 @@
         </div>
     {/each}
     {#each units as row (row.u.citizenid)}
-        {@const u=row.u}
-        {@const p=row.p}
-        {@const active=board.unit===u.citizenid}
-        {@const label=(u.callsign || u.dept || '')+' '+u.name+' · '+statusOf(u.service,u.status).label+(u.calls[0]?' #'+u.calls[0]:'')}
-        <div class="anchor unit" class:active class:flash={!!p[4]} class:moving={!drag && !placing} class:dragging={drag?.cid && drag.moved}
+        {const u = $derived(row.u)}
+        {const p = $derived(row.p)}
+        {const active = $derived(board.unit===u.citizenid)}
+        {const label = $derived((u.callsign || u.dept || '')+' '+u.name+' · '+statusOf(u.service,u.status).label+(u.calls[0]?' #'+u.calls[0]:''))}
+        <div class={['anchor unit', { active, flash: !!p[4], moving: !drag && !placing, dragging: drag?.cid && drag.moved }]}
             style:transform={transform(p[0],p[1])} style="--ink:var(--tone-{serviceTone[u.service] || 'grey'})">
             <div class="heading" style:transform="rotate({-(p[2]||0)}deg)"></div>
             <button aria-label={label} title={label} onpointerdown={e=>grab(e,u)}
@@ -206,7 +217,7 @@
         <Button size="sm" variant="subtle" onclick={()=>{zoom=Math.min(height/11400,width/9600)/base;centre(0,1750)}}>County</Button>
     </div>
     {#if failed || placing}
-        <div class="instruction">{failed?'Map images unavailable':board.moving?'Click to move call #'+board.selected:'Click to place the new call'}</div>
+        <div class="instruction">{failed?'Map images unavailable':moving?'Click to move call #'+board.selected:'Click to place the new call'}</div>
     {/if}
     <div class="scale" style:width={step*scale+'px'}>{range(step)}</div>
     <div class="legend"><span style="color:var(--tone-blue)">●</span> Police <span style="color:var(--tone-green)">●</span> EMS <Icon name="medical" size={14}/> Hospital</div>

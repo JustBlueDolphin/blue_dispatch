@@ -13,7 +13,7 @@
     {#if prevKey}<Key>{prevKey}</Key>{/if}
     <div class="list" style="--count: {options.length}">
         {#each options as option (option.value)}
-            <button class:active={option.value === value} onclick={() => (value = option.value)}>{option.label}</button>
+            <button class={{ active: option.value === value }} onclick={() => (value = option.value)}>{option.label}</button>
         {/each}
     </div>
     {#if nextKey}<Key>{nextKey}</Key>{/if}

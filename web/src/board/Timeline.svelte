@@ -5,7 +5,7 @@
 
 <ol>
     {#each entries.slice().reverse() as e}
-        <li class:note={['note','caller'].includes(e.kind)} class:urgent={e.kind==='backup'}>
+        <li class={{ note: ['note', 'caller'].includes(e.kind), urgent: e.kind === 'backup' }}>
             <div class="line"><time class="num muted">{time(e.at)}</time><b>{e.who || e.kind}</b></div>
             <p class="select-text text-dark-2">{e.text}</p>
         </li>

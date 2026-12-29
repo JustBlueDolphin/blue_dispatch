@@ -2,7 +2,7 @@
     let { label, description = null, selected = false, onclick, children } = $props()
 </script>
 
-<div class="row" class:selected class:clickable={onclick} {onclick} role={onclick ? 'button' : undefined}>
+<div class={['row', { selected, clickable: !!onclick }]} {onclick} role={onclick ? 'button' : undefined}>
     <div class="text">
         <span class="label">{label}</span>
         {#if description}<span class="description">{description}</span>{/if}

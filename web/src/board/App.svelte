@@ -1,8 +1,8 @@
 <script>
-    import { onMount } from 'svelte'
+    import { onMount, tick } from 'svelte'
     import { applyTheme, isBrowser } from '$kit'
     import { board, escape, tickClock } from '../lib/store.svelte.js'
-    import { menu, closeMenu } from '../lib/menu.svelte.js'
+    import { menu, closeMenu, discardIntents } from '../lib/menu.svelte.js'
     import { request } from '../lib/nui.js'
     import { say } from '../lib/toast.svelte.js'
     import Reader from './Reader.svelte'
@@ -17,12 +17,34 @@
 
     let awake = $state(!document.hidden)
     const active = $derived(awake && board.me && (board.shown || board.console))
+    const interactive = $derived(active && !board.admin && (board.focus || board.console))
+    const positioning = $derived(!!(interactive && board.reader && board.positionReader))
+    let placement = $state()
     $effect(() => {
         if (!active || board.admin) return
         tickClock()
         const timer = setInterval(tickClock, board.console ? 1000 : 15000)
         return () => clearInterval(timer)
     })
+
+    $effect.pre(() => {
+        if (!positioning) return
+        const trigger = document.activeElement
+        tick().then(() => placement?.querySelector('button:enabled')?.focus({ preventScroll: true }))
+        return () => {
+            tick().then(() => {
+                if (interactive && trigger?.isConnected) trigger.focus({ preventScroll: true })
+            })
+        }
+    })
+
+    function visibilityChanged() {
+        awake = !document.hidden
+        if (!awake) {
+            discardIntents()
+            board.positionReader = false
+        }
+    }
 
     function onkeydown(event) {
         if (event.key === 'Escape' && !event.repeat) {
@@ -47,26 +69,32 @@
 </script>
 
 <svelte:window {onkeydown} />
-<svelte:document onvisibilitychange={() => awake = !document.hidden} />
+<svelte:document onvisibilitychange={visibilityChanged} />
 
-<main class="relative h-full" class:dev={isBrowser}>
+<main class={['relative h-full', { dev: isBrowser }]}>
     {#if active && !board.admin}
-        {#if board.console}
-            <Console />
-        {:else}
-            <div class="dock left" class:clear={!board.focus}><Calls /></div>
-            <div class="dock right" class:clear={!board.focus}><Side /></div>
-        {/if}
+        <!-- Keep filters, drafts and the preferences trigger mounted during placement. -->
+        <div class="h-full" hidden={positioning}>
+            {#if board.console}
+                <Console />
+            {:else}
+                <div class={['dock left', { clear: !board.focus }]}><Calls /></div>
+                <div class={['dock right', { clear: !board.focus }]}><Side /></div>
+            {/if}
+        </div>
     {/if}
     {#if board.admin}
         <div class="absolute inset-0 flex items-center justify-center p-6"><Admin /></div>
     {/if}
-    <!-- When the field board is closed, show the standalone floating plate reader while driving. -->
-    {#if board.reader && !board.shown && !board.console && !board.admin}<Reader />{/if}
+    {#if positioning}
+        <div bind:this={placement}><Reader /></div>
+    {:else if board.reader && !board.shown && !board.console && !board.admin}
+        <Reader />
+    {/if}
     {#if board.popups.length || board.hit || board.broadcast}<Popups />{/if}
 </main>
 <Toast />
-<ContextMenu />
+{#if interactive && !positioning}<ContextMenu />{/if}
 {#if isBrowser && location.search.includes('tools=1')}<DevBar />{/if}
 
 <style>

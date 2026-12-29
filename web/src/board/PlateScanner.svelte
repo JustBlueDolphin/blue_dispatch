@@ -10,45 +10,40 @@
     let mode = $state('scanner') // 'scanner' | 'run' | 'history'
     let query = $state('')
     let busy = $state(false)
-    let lookup = $state(null)
+    let lookup = $state.raw(null)
 
     const reader = $derived(board.reader)
     const unit = $derived(reader?.unit === 'kmh' ? 'km/h' : 'mph')
     const limit = $derived(reader?.limit ?? board.prefs.readerLimit ?? 0)
 
-    // Auto-select rear if front is empty and rear has a scan
-    const active = $derived.by(() => {
-        if (!reader) return null
-        return reader[side] || (side === 'front' ? reader.rear : reader.front) || null
-    })
+    // A lookup owns the entire display until the officer returns to the current live read.
     const activeSide = $derived(reader?.[side] ? side : (reader?.front ? 'front' : reader?.rear ? 'rear' : side))
-
-    // Merge manual lookup owner/stolen if plate matches current scan (or if no live reader scan)
-    const shownPlate = $derived(active?.plate || lookup?.plate || '')
-    const shownModel = $derived(active?.model || lookup?.model || '—')
+    const active = $derived(lookup ?? reader?.[activeSide])
+    const shownPlate = $derived(active?.plate || '')
+    const shownModel = $derived(active?.model || '—')
     const shownColor = $derived(active?.color || '—')
-    const shownOwner = $derived(lookup && (!active || lookup.plate === active.plate) ? (lookup.owner || 'Unregistered') : '—')
+    const shownOwner = $derived(lookup ? lookup.owner || 'Unknown' : '—')
+    const queryResult = $derived(!busy && lookup?.plate === query.trim().toUpperCase() ? lookup : null)
     const shownSpeed = $derived(active?.speed != null ? `${active.speed}${unit}` : '—')
     const shownSmog = $derived(active?.smog)
-    const shownAt = $derived(active?.at || lookup?.at || null)
-
-    const flags = $derived.by(() => {
-        const list = [...(active?.flags ?? [])]
-        if (lookup?.stolen && (!active || lookup.plate === active.plate) && !list.some(f => f.kind === 'stolen')) {
-            list.unshift({ kind: 'stolen', text: 'Reported stolen', tone: 'red' })
-        }
-        return list
-    })
+    const shownAt = $derived(active?.at)
+    const flags = $derived(active?.flags ?? [])
+    const flagText = $derived(flags.map(f => f.text || f.kind).join(' · '))
     const flagTone = $derived(flags.some(f => f.tone === 'red') ? 'red' : flags.length ? 'amber' : null)
 
-    async function runPlate(typed) {
-        if (busy || (typed && !query.trim())) return
+    async function runPlate(plate) {
+        if (busy || plate === '') return
         busy = true
+        const session = board.session
         try {
-            const res = await act('plate', typed ? { plate: query.trim() } : {})
-            if (res) {
-                lookup = { ...res, at: Math.floor(Date.now() / 1000) }
-                query = res.plate ?? query
+            const res = await act('plate', plate ? { plate } : {})
+            if (res?.plate && board.session === session) {
+                const alerts = []
+                if (res.stolen === true) alerts.push({ kind: 'stolen', text: 'Reported stolen', tone: 'red' })
+                const bolo = board.wanted.find(w => w.kind === 'bolo' && w.plate === res.plate)
+                if (bolo) alerts.push({ kind: 'bolo', text: `${bolo.stale ? 'Cached BOLO' : 'BOLO'}: ${bolo.text}`, tone: 'red' })
+                lookup = Object.freeze({ ...res, flags: alerts, at: Math.floor(Date.now() / 1000 + board.skew) })
+                query = res.plate
                 mode = 'scanner'
             }
         } finally {
@@ -56,34 +51,42 @@
         }
     }
 
-    function openScannerMenu(e) {
+    function live() {
+        lookup = null
+        mode = 'scanner'
+    }
+
+    function openScannerMenu(e, record = mode === 'scanner' ? active : mode === 'run' ? queryResult : null) {
+        const { plate, model, ownerCitizenid } = record ?? {}
+        const nextSide = activeSide === 'front' ? 'rear' : 'front'
+        const history = mode === 'history'
         openMenu(e, {
-            title: shownPlate ? `Plate · ${shownPlate}` : 'Plate Scanner',
-            subtitle: shownModel !== '—' ? shownModel : undefined,
+            title: plate ? `Plate · ${plate}` : 'Plate Scanner',
+            subtitle: model,
             items: [
-                { icon: 'search', label: 'Run plate manually…', action: () => { mode = 'run' } },
-                { icon: 'car', label: 'Scan vehicle ahead', disabled: busy, action: () => runPlate(false) },
-                shownPlate && { divider: true },
-                shownPlate && {
+                { icon: 'search', label: 'Run plate manually…', disabled: busy, action: () => { mode = 'run' } },
+                { icon: 'car', label: 'Scan vehicle ahead', disabled: busy, action: () => runPlate() },
+                plate && { divider: true },
+                plate && {
                     icon: 'doc',
-                    label: `Open ${shownPlate} in MDT`,
-                    action: () => act('openMdt', { kind: 'plate', value: shownPlate }),
+                    label: `Open ${plate} in MDT`,
+                    action: () => act('openMdt', { kind: 'plate', value: plate }),
                 },
-                lookup?.ownerCitizenid && (!active || lookup.plate === active.plate) && {
+                ownerCitizenid && {
                     icon: 'user',
                     label: 'Open owner in MDT',
-                    action: () => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid }),
+                    action: () => act('openMdt', { kind: 'person', value: ownerCitizenid }),
                 },
                 { divider: true },
-                {
-                    icon: 'arrow',
-                    label: activeSide === 'front' ? 'Switch to Rear Plate' : 'Switch to Front Plate',
-                    action: () => { side = activeSide === 'front' ? 'rear' : 'front'; mode = 'scanner' },
+                lookup ? { icon: 'arrow', label: 'Return to live', disabled: busy, action: live } : {
+                    icon: 'arrow', disabled: busy,
+                    label: nextSide === 'rear' ? 'Switch to Rear Plate' : 'Switch to Front Plate',
+                    action: () => { side = nextSide; mode = 'scanner' },
                 },
                 {
-                    icon: 'clock',
-                    label: mode === 'history' ? 'Back to Scanner' : `Scan Log (${board.reads.length})`,
-                    action: () => { mode = mode === 'history' ? 'scanner' : 'history' },
+                    icon: 'clock', disabled: busy,
+                    label: history ? 'Back to Scanner' : `Scan Log (${board.reads.length})`,
+                    action: () => { mode = history ? 'scanner' : 'history' },
                 },
             ],
         })
@@ -93,8 +96,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="mdt-panel scanner" aria-label="Plate scanner" oncontextmenu={openScannerMenu}>
     <header class="mdt-head">
-        <span class="mdt-head-title flex-1">Plate Scanner</span>
-        <button class="run-btn" class:on={mode === 'run'} onclick={() => mode = mode === 'run' ? 'scanner' : 'run'}>
+        <span class="mdt-head-title flex-1">{lookup && mode === 'scanner' ? 'Plate lookup' : 'Plate Scanner'}</span>
+        <button class={['run-btn', { on: mode === 'run' }]} disabled={busy} onclick={() => mode = mode === 'run' ? 'scanner' : 'run'}>
             <span>Run Plate</span>
             <Icon name="search" size={13} />
         </button>
@@ -103,17 +106,17 @@
     {#if mode === 'run'}
         <div class="run-body">
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <div class="line" role="search" onkeydown={(e) => e.key === 'Enter' && runPlate(true)}>
-                <input class="plate-input" type="text" placeholder="Enter plate (e.g. BNZTA523)" bind:value={query} maxlength={16} />
-                <Button size="sm" disabled={busy || !query.trim()} onclick={() => runPlate(true)}>{busy ? '…' : 'Run'}</Button>
+            <div class="line" role="search" onkeydown={(e) => e.key === 'Enter' && runPlate(query.trim())}>
+                <input class="plate-input" type="text" aria-label="Plate" placeholder="Enter plate (e.g. BNZTA523)" disabled={busy} bind:value={query} maxlength={16} />
+                <Button size="sm" disabled={busy || !query.trim()} onclick={() => runPlate(query.trim())}>{busy ? '…' : 'Run'}</Button>
             </div>
             <div class="spread">
-                <button class="inline-action" disabled={busy} onclick={() => runPlate(false)}>Scan vehicle ahead</button>
-                {#if lookup?.ownerCitizenid}
-                    <button class="inline-action" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>Owner in MDT</button>
-                {/if}
-                {#if shownPlate}
-                    <button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: shownPlate })}>Open in MDT</button>
+                <button class="inline-action" disabled={busy} onclick={() => runPlate()}>Scan vehicle ahead</button>
+                {#if queryResult}
+                    {#if queryResult.ownerCitizenid}
+                        <button class="inline-action" onclick={() => act('openMdt', { kind: 'person', value: queryResult.ownerCitizenid })}>Owner in MDT</button>
+                    {/if}
+                    <button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: queryResult.plate })}>Open in MDT</button>
                 {/if}
             </div>
         </div>
@@ -121,12 +124,13 @@
         <div class="history-body scroll">
             <div class="spread px-1 pb-1">
                 <span class="caption">Recent Scans ({board.reads.length})</span>
-                <button class="inline-action" onclick={() => mode = 'scanner'}>Back</button>
+                <button class="inline-action" disabled={busy} onclick={() => mode = 'scanner'}>Back</button>
             </div>
             {#if board.hits.length}
                 <div class="caption px-1 pb-1">Matches</div>
-                {#each board.hits.slice(0, 4) as h}
-                    <div class="hit-row">
+                {#each board.hits.slice(0, 4) as h (h)}
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <div class="hit-row" oncontextmenu={e => openScannerMenu(e, h)}>
                         <div class="spread">
                             <span class="num" style="color:var(--tone-red)">{h.plate}</span>
                             <span class="code-pill" style="--tone:var(--tone-amber)">{hitLabel[h.kind] || 'Alert'}</span>
@@ -140,8 +144,8 @@
                 {/each}
             {/if}
             <div class="caption px-1 pt-1 pb-1">Last plates</div>
-            {#each board.reads.slice(0, 10) as r}
-                <button class="read-row" onclick={() => { query = r.plate; runPlate(true) }}>
+            {#each board.reads.slice(0, 10) as r (r)}
+                <button class="read-row" disabled={busy} onclick={() => runPlate(r.plate)} oncontextmenu={e => openScannerMenu(e, r)}>
                     <span class="num" style="color:{r.tone ? 'var(--tone-' + r.tone + ')' : 'var(--text)'}">{r.plate}</span>
                     <span class="truncate flex-1 text-left sub">{r.model || '—'}</span>
                     <span class="sub">{r.ahead ? 'F' : 'R'}</span>
@@ -154,12 +158,18 @@
     {:else}
         <div class="scanner-grid">
             <dl class="meta-col">
-                <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>{shownOwner}</dd></div>
+                <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
+                    {#key lookup?.ownerCitizenid}
+                        {#if lookup?.ownerCitizenid}
+                            <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
+                        {:else}{shownOwner}{/if}
+                    {/key}
+                </dd></div>
                 <div><dt>Vehicle Color</dt><dd class="truncate">{shownColor}</dd></div>
                 <div><dt>Vehicle Model</dt><dd class="truncate" title={shownModel}>{shownModel}</dd></div>
                 <div>
                     <dt>Speed</dt>
-                    <dd class="num" class:over={limit > 0 && active?.speed > limit}>{shownSpeed}</dd>
+                    <dd class={['num', { over: limit > 0 && active?.speed > limit }]}>{shownSpeed}</dd>
                 </div>
                 <div>
                     <dt>Rating</dt>
@@ -170,29 +180,28 @@
             </dl>
 
             <div class="plate-col">
-                <div class="side-toggle">
-                    <button class:on={activeSide === 'front'} onclick={() => side = 'front'}>
-                        Front Plate
+                {#if lookup}
+                    <button class="run-btn on justify-center" disabled={busy} onclick={live}>Return to live</button>
+                {:else}
+                    <div class="side-toggle">
+                        <button class={{ on: activeSide === 'front' }} onclick={() => side = 'front'}>Front Plate</button>
+                        <button class={{ on: activeSide === 'rear' }} onclick={() => side = 'rear'}>Rear Plate</button>
+                    </div>
+                {/if}
+                {#key shownPlate}
+                    <button
+                        class={['plate-graphic', { flagged: flagTone === 'red', empty: !shownPlate }]}
+                        disabled={!shownPlate}
+                        title={shownPlate ? `Open ${shownPlate} in MDT` : 'No plate scanned'}
+                        onclick={() => act('openMdt', { kind: 'plate', value: shownPlate })}
+                    >
+                        <span class="plate-state">San Andreas</span>
+                        <span class="plate-num" style:font-size={shownPlate.length > 10 ? Math.floor(182 / shownPlate.length) + 'px' : undefined}>{shownPlate || '— — —'}</span>
+                        {#if !lookup && (active?.locked || reader?.held)}
+                            <span class="plate-lock">LOCKED</span>
+                        {/if}
                     </button>
-                    <button class:on={activeSide === 'rear'} onclick={() => side = 'rear'}>
-                        Rear Plate
-                    </button>
-                </div>
-
-                <button
-                    class="plate-graphic"
-                    class:flagged={flagTone === 'red'}
-                    class:empty={!shownPlate}
-                    disabled={!shownPlate}
-                    title={shownPlate ? `Open ${shownPlate} in MDT` : 'No plate scanned'}
-                    onclick={() => shownPlate && act('openMdt', { kind: 'plate', value: shownPlate })}
-                >
-                    <span class="plate-state">San Andreas</span>
-                    <span class="plate-num">{shownPlate || '— — —'}</span>
-                    {#if active?.locked || reader?.held}
-                        <span class="plate-lock">LOCKED</span>
-                    {/if}
-                </button>
+                {/key}
 
                 <div class="plate-time">
                     {#if shownAt}
@@ -207,10 +216,13 @@
                 </div>
             </div>
 
+            {#if active?.stolenUnknown || (lookup && lookup.stolen == null)}
+                <p class="unknown" role="status">{lookup?.unavailable ? 'Registry unavailable. ' : ''}Stolen status unknown.</p>
+            {/if}
             {#if flags.length}
                 <div class="flag-bar" style="--tone:var(--tone-{flagTone})">
                     <span class="flag-tag">Flagged</span>
-                    <span class="flag-text">{flags.map(f => f.text || f.kind).join(' · ')}</span>
+                    <span class="flag-text" title={flagText}>{flagText}</span>
                 </div>
             {/if}
         </div>
@@ -219,6 +231,8 @@
 
 <style>
     .scanner { flex: none; }
+    .unknown { grid-column: 1 / -1; font-size: 12px; color: var(--tone-amber); }
+    .meta-col button { max-width: 100%; }
     .run-btn {
         display: inline-flex;
         align-items: center;

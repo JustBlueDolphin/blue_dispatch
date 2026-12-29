@@ -1,5 +1,5 @@
 <script>
-    import { board, clock, choose } from '../lib/store.svelte.js'
+    import { board, clock, choose, draftKey } from '../lib/store.svelte.js'
     import { distance } from '../lib/messages.js'
     import { ago, conditionTone, range } from '../lib/format.js'
     import Status from '../lib/Status.svelte'
@@ -9,8 +9,8 @@
 <section class="flex flex-col gap-1.5">
     <h3 class="heading">Incoming</h3>
     {#each board.beds.incoming as unit (unit.citizenid)}
-        {@const h = unit.handover || board.calls.find(c=>c.id===unit.callId)?.handover}
-        {@const metres = unit.distance ?? distance(board.hospitals.find(d=>d.id===h?.hospital),board.positions[unit.citizenid])}
+        {const h = $derived(unit.handover || board.calls.find(c=>c.id===unit.callId)?.handover)}
+        {const metres = $derived(unit.distance ?? distance(board.hospitals.find(d=>d.id===h?.hospital),board.positions[unit.citizenid]))}
         <div class="sheet">
             <div class="spread"><b>{unit.callsign} · {unit.name}</b>
                 {#if unit.callId}<button class="inline-action" onclick={()=>choose(unit.callId)}>#{unit.callId}</button>{/if}
@@ -27,10 +27,10 @@
 </section>
 
 {#each board.beds.hospitals as hospital (hospital.id)}
-    {@const taken = hospital.beds.filter((b) => b.patient).length}
+    {const taken = $derived(hospital.beds.filter((b) => b.patient).length)}
     <section class="flex flex-col gap-1">
         <h3 class="heading">{hospital.label} <span class="text-muted">{taken}/{hospital.beds.length}</span></h3>
-        {#each hospital.beds as bed (`${bed.index}:${bed.patient?.citizenid ?? ''}`)}
+        {#each hospital.beds as bed (draftKey(hospital.id, bed))}
             <div class="flex flex-col gap-1.5 rounded-box bg-surface px-2.5 py-1.5">
                 <div class="flex items-center gap-2">
                     <span class="w-12 flex-none font-display font-bold text-text uppercase">Bed {bed.index}</span>

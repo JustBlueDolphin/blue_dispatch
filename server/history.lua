@@ -35,6 +35,8 @@ local function hydrate(rows)
         u.call_id = nil
         c.units[u.citizenid] = u
         if u.arrived then
+            -- Older reassignments overwrote the first join. Arrival is the latest possible first join.
+            u.attached = math.min(u.attached, u.arrived)
             local response = math.max(0, u.arrived - c.created)
             c.responseSeconds = math.min(c.responseSeconds or response, response)
         end
@@ -87,7 +89,7 @@ local function closed(v, id, reopen)
         return { ok = true, id = id }
     end
     hydrate({ row })
-    local entries = log.read(id)
+    local entries = log.read(id, v)
     if not viewers.same(v) or calls.active[id] or not policy.canSee(v, row) or #entries ~= row.logCount then return failed() end
     return { ok = true, call = calls.view(row, v), log = entries }
 end
@@ -109,12 +111,12 @@ function history.stats(v, data)
     local where = ' WHERE c.created_at >= FROM_UNIXTIME(?) AND ' .. scope(v)
     store.flush()
     local codes = MySQL.query.await([[SELECT c.code, COUNT(*) AS n,
-        SUM(TIMESTAMPDIFF(SECOND, c.created_at, r.arrival)) AS seconds, COUNT(r.arrival) AS responded
+        SUM(GREATEST(0, TIMESTAMPDIFF(SECOND, c.created_at, r.arrival))) AS seconds, COUNT(r.arrival) AS responded
         FROM blue_dispatch_calls c LEFT JOIN (SELECT call_id, MIN(arrived_at) AS arrival
         FROM blue_dispatch_units WHERE arrived_at IS NOT NULL GROUP BY call_id) r ON r.call_id = c.id]]
         .. where .. ' GROUP BY c.code ORDER BY n DESC, c.code', args)
     local roster = MySQL.query.await([[SELECT u.citizenid, MAX(u.name) AS name, MAX(u.callsign) AS callsign,
-        COUNT(*) AS calls, ROUND(AVG(TIMESTAMPDIFF(SECOND, c.created_at, u.arrived_at))) AS avgResponse
+        COUNT(*) AS calls, ROUND(AVG(GREATEST(0, TIMESTAMPDIFF(SECOND, c.created_at, u.arrived_at)))) AS avgResponse
         FROM blue_dispatch_calls c JOIN blue_dispatch_units u ON u.call_id = c.id]]
         .. where .. ' GROUP BY u.citizenid ORDER BY calls DESC, name', args)
     if not viewers.same(v) then return failed() end
@@ -148,7 +150,7 @@ function history.caller(src, data)
                 if u.arrived then r.state = 'onscene' elseif r.state ~= 'onscene' then r.state = 'enroute' end
             end
         end
-        r.canCancel = call ~= nil and not call.hadArrival
+        r.canCancel = calls.canCancel(call)
     end
     return { ok = true, calls = rows }
 end

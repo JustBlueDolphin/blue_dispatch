@@ -57,6 +57,7 @@ return {
             { value = 'available', label = 'Available', code = '10-8', tone = 'green' },
             { value = 'enroute', label = 'En route', code = '10-76', tone = 'amber' },
             { value = 'onscene', label = 'On scene', code = '10-97', tone = 'blue' },
+            { value = 'busy', label = 'Busy', code = '10-6', tone = 'amber' },
             { value = 'transporting', label = 'Transporting', code = '10-53', tone = 'red' },
             { value = 'hospital', label = 'At hospital', code = '10-54', tone = 'blue' },
             { value = 'out', label = 'Out of service', code = '10-7', tone = 'grey' },

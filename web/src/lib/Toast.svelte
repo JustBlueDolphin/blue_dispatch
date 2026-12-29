@@ -4,9 +4,8 @@
 
 {#if toast.text}
     <div
-        class="fixed bottom-3 left-1/2 z-50 max-w-[90%] rounded-box-sm px-3 py-2 text-sm shadow-frame-sm"
-        class:bg-danger-dark={toast.bad}
-        class:bg-dark-6={!toast.bad}
+        class={['fixed bottom-3 left-1/2 z-50 max-w-[90%] rounded-box-sm px-3 py-2 text-sm shadow-frame-sm',
+            toast.bad ? 'bg-danger-dark' : 'bg-dark-6']}
         style="transform: translateX(-50%)"
         role="status"
     >

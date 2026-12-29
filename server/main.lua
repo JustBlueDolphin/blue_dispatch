@@ -17,6 +17,7 @@ local TABLES <const> = {
         handover TEXT NULL,
         anonymous TINYINT(1) NOT NULL DEFAULT 0,
         incident_key VARCHAR(160) NULL,
+        runtime_state TEXT NULL,
         reminders TINYINT UNSIGNED NOT NULL DEFAULT 0,
         created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, closed_at DATETIME NULL,
         INDEX (status), INDEX (created_at),
@@ -42,27 +43,44 @@ local TABLES <const> = {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci]],
 }
 
--- Safe in-place upgrades for older MariaDB installations. Fresh installs already have all columns above.
+-- Inspect installed columns and indexes before building ALTER statements. This works on
+-- MySQL and MariaDB and leaves up-to-date installations alone, even without ALTER rights.
 local UPGRADES <const> = {
-    [[ALTER TABLE blue_dispatch_calls
-        ADD COLUMN IF NOT EXISTS reports INT UNSIGNED NOT NULL DEFAULT 1,
-        ADD COLUMN IF NOT EXISTS radius DOUBLE NULL,
-        ADD COLUMN IF NOT EXISTS primary_unit VARCHAR(50) NULL,
-        ADD COLUMN IF NOT EXISTS backup VARCHAR(8) NULL,
-        ADD COLUMN IF NOT EXISTS outcome VARCHAR(16) NULL,
-        ADD COLUMN IF NOT EXISTS outcome_note VARCHAR(500) NULL,
-        ADD COLUMN IF NOT EXISTS closed_by VARCHAR(100) NULL,
-        ADD COLUMN IF NOT EXISTS handover TEXT NULL,
-        ADD COLUMN IF NOT EXISTS anonymous TINYINT(1) NOT NULL DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS incident_key VARCHAR(160) NULL,
-        ADD COLUMN IF NOT EXISTS reminders TINYINT UNSIGNED NOT NULL DEFAULT 0,
-        ADD INDEX IF NOT EXISTS dispatch_caller (caller, id),
-        ADD INDEX IF NOT EXISTS dispatch_history (status, closed_at)]],
-    [[ALTER TABLE blue_dispatch_units
-        ADD COLUMN IF NOT EXISTS arrived_at DATETIME NULL,
-        ADD COLUMN IF NOT EXISTS left_at DATETIME NULL,
-        ADD COLUMN IF NOT EXISTS assigned_by VARCHAR(100) NULL]],
+    blue_dispatch_calls = {
+        columns = {
+            'reports INT UNSIGNED NOT NULL DEFAULT 1', 'radius DOUBLE NULL',
+            'primary_unit VARCHAR(50) NULL', 'backup VARCHAR(8) NULL',
+            'outcome VARCHAR(16) NULL', 'outcome_note VARCHAR(500) NULL',
+            'closed_by VARCHAR(100) NULL', 'handover TEXT NULL',
+            'anonymous TINYINT(1) NOT NULL DEFAULT 0', 'incident_key VARCHAR(160) NULL',
+            'runtime_state TEXT NULL', 'reminders TINYINT UNSIGNED NOT NULL DEFAULT 0',
+        },
+        indexes = { 'dispatch_caller (caller, id)', 'dispatch_history (status, closed_at)' },
+    },
+    blue_dispatch_units = {
+        columns = { 'arrived_at DATETIME NULL', 'left_at DATETIME NULL', 'assigned_by VARCHAR(100) NULL' },
+    },
 }
+
+local function upgrade(name, schema)
+    local changes = {}
+    local function missing(definitions, query, field, kind)
+        local existing = {}
+        for _, row in ipairs(assert(MySQL.query.await(query .. name))) do
+            existing[row[field]:lower()] = true
+        end
+        for _, definition in ipairs(definitions) do
+            if not existing[definition:match('^%S+')] then
+                changes[#changes + 1] = 'ADD ' .. kind .. ' ' .. definition
+            end
+        end
+    end
+    missing(schema.columns, 'SHOW COLUMNS FROM ', 'Field', 'COLUMN')
+    if schema.indexes then missing(schema.indexes, 'SHOW INDEX FROM ', 'Key_name', 'INDEX') end
+    if #changes > 0 then
+        MySQL.query.await('ALTER TABLE ' .. name .. ' ' .. table.concat(changes, ', '))
+    end
+end
 
 local ready = false
 exports('DownReady', function() return ready end)
@@ -70,24 +88,31 @@ exports('UnitsOnMap', function() return ready and require('server.settings').get
 
 MySQL.ready(function()
     while true do
-        local ok = pcall(function()
+        local step = 'creating tables'
+        local ok, err = pcall(function()
             for _, query in ipairs(TABLES) do MySQL.query.await(query) end
-            for _, query in ipairs(UPGRADES) do pcall(MySQL.query.await, query) end
+            for name, schema in pairs(UPGRADES) do
+                step = 'upgrading ' .. name
+                upgrade(name, schema)
+            end
+            step = 'recovering pending dispatch changes'
+            require('server.store').recover()
+            step = 'loading settings'
             require('server.settings').load()
+            step = 'loading incidents'
             require('server.calls').load()
         end)
         if ok then break end
-        lib.print.error('Dispatch database unavailable, retrying in 10 seconds')
+        lib.print.error(('Dispatch failed while %s (%s). Retrying in 10 seconds.'):format(step, tostring(err)))
         Wait(10000)
     end
 
     -- Exports, events, commands and the board loop start once the data is loaded.
     require 'server.sources'
-    ready = true
     require 'server.detect'
     require 'server.reader'
     require 'server.board'
     require 'server.actions'
-
+    ready = true
     lib.print.info('ready')
 end)

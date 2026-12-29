@@ -12,6 +12,7 @@ local log = require 'server.log'
 local board = {}
 local wanted = {}
 local nextWanted = 0
+local VERIFY_GRACE <const> = 30 -- seconds to recover the same unit after a Qbox failure
 
 ---@type table<integer, table<string, string>> src -> panel -> last JSON sent
 local sent = {}
@@ -28,15 +29,16 @@ function board.me(v)
     local ch, ch2 = unitsApi.radio(v.src)
     return {
         citizenid = v.citizenid, name = v.name, callsign = v.callsign, service = v.service,
-        status = viewers.status(v.citizenid), admin = viewers.isAdmin(v), plate = v.service == 'police' or v.service == 'dispatch',
+        status = viewers.displayStatus(v), admin = viewers.isAdmin(v), plate = v.service == 'police' or v.service == 'dispatch',
         channel = ch, channel2 = ch2, grade = v.grade, canAssign = v.canAssign,
         group = unitsApi.groupOf(v.citizenid) or false,
     }
 end
 
-local function sendIfChanged(src, panel, data)
-    local encoded = json.encode(data)
+local function sendIfChanged(src, panel, data, encoded)
     local last = sent[src]
+    if not last then return end
+    encoded = encoded or json.encode(data)
     if last[panel] == encoded then return end
     last[panel] = encoded
     TriggerClientEvent('blue_dispatch:client:panel', src, panel, data)
@@ -67,37 +69,64 @@ local function farewell(src, v)
 end
 
 local function leave(src)
-    local v = viewers.current[src]
+    local v = viewers.last(src)
     if not v then return end
-    viewers.current[src] = nil
+    viewers.current[src], viewers.paused[src] = nil, nil
     farewell(src, v)
 end
 
 function board.refresh(v, force)
-    local before = viewers.current[v.src]
-    if before and (v.citizenid ~= before.citizenid or v.service ~= before.service or v.job ~= before.job) then
+    if viewers.unloading[v.src] then return end
+    local pending = viewers.paused[v.src]
+    local before = viewers.last(v.src)
+    if before and not viewers.sameUnit(v, before) then
         leave(v.src)
         before = nil
     end
-    viewers.current[v.src] = v
-    if not before or force then
+    viewers.current[v.src], viewers.paused[v.src] = v, nil
+    if not before or force or pending then
+        -- A colleague may have closed or reassigned the call while this unit
+        -- was absent from the delivery list and calls.restoreStatus skipped it.
+        if before and pending and pending.assignment and pending.assignment ~= calls.forUnit(v.citizenid) then
+            calls.restoreStatus(v.citizenid)
+        end
+        unitsApi.checkIncapacity(v)
         viewers.setStatus(v, viewers.status(v.citizenid))
         board.welcome(v)
     end
 end
 
-AddEventHandler('playerDropped', function() leave(source) end)
-AddEventHandler('QBCore:Server:OnPlayerUnload', leave)
+local function unload(src)
+    local v = viewers.last(src)
+    viewers.unloading[src] = v and v.citizenid or viewers.unloading[src] or true
+    leave(src)
+end
+
+AddEventHandler('playerDropped', function()
+    local src = source
+    leave(src)
+    viewers.unloading[src] = nil
+end)
+AddEventHandler('QBCore:Server:OnPlayerUnload', unload)
+AddEventHandler('qbx_core:server:playerLoggedOut', unload)
+AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
+    local src = player and player.PlayerData and player.PlayerData.source
+    if src then viewers.unloading[src] = nil end
+end)
 AddEventHandler('QBCore:Server:SetDuty', function(src, onDuty)
     if not onDuty then leave(src) end
 end)
-AddEventHandler('QBCore:Server:OnJobUpdate', function(src)
-    local v = viewers.resolve(src)
-    if v then board.refresh(v) else leave(src) end
+AddEventHandler('QBCore:Server:OnJobUpdate', function(src, job)
+    if job and job.onduty == false then return leave(src) end
+    local v, unavailable = viewers.lookup(src)
+    if unavailable then viewers.suspend(src)
+    elseif v then board.refresh(v)
+    else leave(src) end
 end)
 AddEventHandler('onResourceStop', function(name)
     if name ~= GetCurrentResourceName() then return end
     for _, v in pairs(viewers.current) do viewers.clearStatus(v) end
+    for _, pending in pairs(viewers.paused) do viewers.clearStatus(pending.viewer) end
     GlobalState.blueDispatchAlerts = {}
 end)
 
@@ -106,40 +135,124 @@ local function channelKey(channel)
     return channel % 1 == 0 and tostring(math.floor(channel)) or tostring(channel)
 end
 
----On-duty sources that could be units: qbx_core counts them itself, so no Player objects are copied here.
----@return table<integer, true>
+---A successful empty list means nobody is on duty. Failed or partial lists cannot prove a departure.
 local function candidates()
-    local out = {}
-    local function add(list)
-        for _, src in ipairs(list or {}) do out[src] = true end
+    local out, failed = {}, {}
+    local function add(key, count, list)
+        if type(list) ~= 'table' or count ~= #list then
+            failed[key] = true
+            return
+        end
+        for i = 1, count do
+            local src = tonumber(list[i])
+            if not src or src <= 0 or src % 1 ~= 0 then
+                failed[key] = true
+                return
+            end
+            out[src] = true
+        end
     end
-    add(select(2, viewers.core('GetDutyCountType', 'leo')))
-    add(select(2, viewers.core('GetDutyCountType', 'ems')))
-    add(select(2, viewers.core('GetDutyCountJob', 'hospital')))
+    add('police', viewers.core('GetDutyCountType', 'leo'))
+    add('ems', viewers.core('GetDutyCountType', 'ems'))
+    add('hospital', viewers.core('GetDutyCountJob', 'hospital'))
     for job in pairs(settings.get().dispatcherJobSet) do
-        add(select(2, viewers.core('GetDutyCountJob', job)))
+        add('dispatch:' .. job, viewers.core('GetDutyCountJob', job))
     end
-    return out
+    return out, failed
+end
+
+local function reconcile()
+    local listed, failed = candidates()
+    local ready, unavailable = {}, {}
+    for src in pairs(listed) do
+        ready[src], unavailable[src] = viewers.lookup(src)
+    end
+    -- Detaching one unit publishes calls. Remove every unverified recipient before the first detach.
+    for src, v in pairs(viewers.current) do
+        if not ready[src] or not viewers.sameUnit(v, ready[src]) then viewers.suspend(src) end
+    end
+    local now = os.time()
+    for src, pending in pairs(viewers.paused) do
+        local v = pending.viewer
+        local key = v.service == 'dispatch' and 'dispatch:' .. v.job or v.service
+        local retry = unavailable[src] or (not listed[src] and failed[key])
+        if now - pending.since >= VERIFY_GRACE or (not ready[src] and not retry) then
+            leave(src)
+        elseif retry and pending.assignment == nil then
+            pending.assignment = calls.forUnit(v.citizenid) or false
+        end
+    end
+    for _, v in pairs(ready) do board.refresh(v) end
+end
+
+-- Visibility depends only on service. Build one filtered roster per audience, even
+-- when a large patrol is watching a group change.
+local function roster(v, units, counts, includeRadio)
+    local list, channels = {}, {}
+    for _, u in ipairs(units) do
+        if policy.seesUnit(v, u) then
+            local visible = {}
+            for _, id in ipairs(u.calls) do
+                if policy.canSee(v, calls.get(id)) then visible[#visible + 1] = id end
+            end
+            list[#list + 1] = {
+                citizenid = u.citizenid, name = u.name, callsign = u.callsign, service = u.service, status = u.status,
+                channel = u.channel, channel2 = u.channel2, vehicle = u.vehicle, job = u.job, dept = u.dept, calls = visible,
+                group = u.group, groupLeader = u.groupLeader,
+            }
+            if includeRadio then
+                local key = channelKey(u.channel)
+                if key then channels[key] = (channels[key] or 0) + 1 end
+                local key2 = channelKey(u.channel2)
+                if key2 and key2 ~= key then channels[key2] = (channels[key2] or 0) + 1 end
+            end
+        end
+    end
+
+    local panels = { units = { counts = counts, list = list } }
+    panels.encoded = json.encode(panels.units)
+    if includeRadio then
+        local names, radio = settings.get().channels, {}
+        for key, count in pairs(channels) do
+            radio[#radio + 1] = { channel = tonumber(key), name = names[key], count = count }
+        end
+        table.sort(radio, function(a, b) return a.channel < b.channel end)
+        panels.radio = radio
+    end
+    return panels
+end
+
+local function sendRoster(units, counts, includeRadio)
+    local byService = {}
+    for src, v in pairs(viewers.current) do
+        local panels = byService[v.service] or roster(v, units, counts, includeRadio)
+        byService[v.service] = panels
+        sendIfChanged(src, 'me', board.me(v))
+        sendIfChanged(src, 'units', panels.units, panels.encoded)
+        if panels.radio then sendIfChanged(src, 'radio', panels.radio) end
+    end
+end
+
+local groupRefreshQueued = false
+function board.refreshGroups()
+    if groupRefreshQueued then return end
+    groupRefreshQueued = true
+    SetTimeout(0, function()
+        groupRefreshQueued = false
+        local units, counts = unitsApi.snapshot(true)
+        sendRoster(units, counts, false)
+    end)
 end
 
 local function tick()
-    local seen = {}
-
-    for src in pairs(candidates()) do
-        local v = viewers.resolve(src)
-        seen[src] = true
-        if v then board.refresh(v) else leave(src) end
-    end
-    for src in pairs(viewers.current) do
-        if not seen[src] then leave(src) end
-    end
-
+    reconcile()
     calls.tick(os.time())
     local units, counts, positions, sources = unitsApi.snapshot()
-    if os.time() >= nextWanted and counts.police + counts.dispatch > 0 then
+    local reader = counts.police + counts.dispatch > 0 and require 'server.reader'
+    if reader and os.time() >= nextWanted then
         nextWanted = os.time() + 60
         CreateThread(function()
-            local ok, list = pcall(function() return require('server.reader').wanted() end)
+            local ok, list = pcall(reader.wanted)
             if ok and type(list) == 'table' then wanted = list end
         end)
     end
@@ -149,50 +262,22 @@ local function tick()
     for _, call in pairs(calls.active) do
         if call.handover and call.transportUnit then incoming[call.transportUnit] = positions[call.transportUnit] end
     end
-    local names = settings.get().channels
     local bedBoard
-
+    local wantedStatus = reader and reader.wantedStatus and reader.wantedStatus()
+    sendRoster(units, counts, true)
     for src, v in pairs(viewers.current) do
-        local list, channels = {}, {}
-        for _, u in ipairs(units) do
-            if policy.seesUnit(v, u) then
-                local visible = {}
-                for _, id in ipairs(u.calls) do
-                    if policy.canSee(v, calls.get(id)) then visible[#visible + 1] = id end
-                end
-                list[#list + 1] = {
-                    citizenid = u.citizenid, name = u.name, callsign = u.callsign, service = u.service, status = u.status,
-                    channel = u.channel, channel2 = u.channel2, vehicle = u.vehicle, job = u.job, dept = u.dept, calls = visible,
-                    group = u.group, groupLeader = u.groupLeader,
-                }
-                local key = channelKey(u.channel)
-                if key then channels[key] = (channels[key] or 0) + 1 end
-                local key2 = channelKey(u.channel2)
-                if key2 and key2 ~= key then channels[key2] = (channels[key2] or 0) + 1 end
-            end
+        if v.service == 'police' or v.service == 'dispatch' then
+            sendIfChanged(src, 'wanted', wanted)
+            if wantedStatus then sendIfChanged(src, 'wantedStatus', wantedStatus) end
         end
-
-        local radio = {}
-        for key, count in pairs(channels) do
-            radio[#radio + 1] = { channel = tonumber(key), name = names[key], count = count }
-        end
-        table.sort(radio, function(a, b) return a.channel < b.channel end)
-
-        sendIfChanged(src, 'me', board.me(v))
-        sendIfChanged(src, 'units', { counts = counts, list = list })
-        sendIfChanged(src, 'radio', radio)
-
-        if v.service == 'police' or v.service == 'dispatch' then sendIfChanged(src, 'wanted', wanted) end
         if v.service ~= 'hospital' then
             TriggerClientEvent('blue_dispatch:client:positions', src, positions, sources)
         else
             TriggerClientEvent('blue_dispatch:client:positions', src, incoming, {})
         end
         if v.service ~= 'police' then
-            bedBoard = bedBoard or {}
-            local key = v.service == 'hospital' and 'ward' or 'all'
-            bedBoard[key] = bedBoard[key] or beds.snapshot(units, key == 'ward')
-            sendIfChanged(src, 'beds', bedBoard[key])
+            bedBoard = bedBoard or beds.snapshot(units)
+            sendIfChanged(src, 'beds', bedBoard)
         end
     end
 end

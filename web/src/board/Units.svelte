@@ -6,6 +6,7 @@
     import { act } from '../lib/nui.js'
     import { tone } from '../lib/tone.js'
     import Icon from '../lib/Icon.svelte'
+    import { patrol } from './CallCard.svelte'
     import Backup from './Backup.svelte'
     import Transport from './Transport.svelte'
     import Wanted from './Wanted.svelte'
@@ -57,12 +58,21 @@
         drawer = drawer === name ? '' : name
     }
 
+    function leaveGroupItem() {
+        const group = me.group
+        return group && {
+            icon: 'x', label: 'Leave patrol group', danger: true,
+            valid: () => me.group === group,
+            action: () => act('leaveGroup', {}, 'Left patrol group'),
+        }
+    }
+
     function openHeaderMenu(e) {
         openMenu(e, {
             title: 'Unit Actions',
             subtitle: `${me.callsign || me.name} · ${SERVICE_LABEL[me.service]}`,
             items: [
-                me.group && { icon: 'x', label: 'Leave patrol group', danger: true, action: () => act('leaveGroup', {}, 'Left patrol group') },
+                leaveGroupItem(),
                 me.group && { divider: true },
                 { icon: 'backup', label: 'Request backup…', active: drawer === 'backup', action: () => toggleDrawer('backup') },
                 me.service === 'ems' && { icon: 'medical', label: 'Hospital transport…', active: drawer === 'transport', action: () => toggleDrawer('transport') },
@@ -77,30 +87,65 @@
         })
     }
 
+    function assignmentItems(unit) {
+        const call = callById.get(board.selected)
+        if (!me.canAssign || !call) return []
+        const { id, transportUnit } = call
+        const { citizenid, group } = unit
+        const crew = patrol(board, call, citizenid)
+        const detach = call.units.some(a => a.citizenid === citizenid)
+        const count = detach ? crew.detachCount : crew.attachCount
+        const item = (label, scope) => ({
+            icon: detach ? 'x' : 'tick',
+            label,
+            danger: detach,
+            disabled: detach ? (scope === 'individual' ? transportUnit === citizenid : crew.transporting) : unit.status === 'out',
+            valid: () => {
+                const current = callById.get(id)
+                return current && me.canAssign && board.selected === id && current.transportUnit === transportUnit &&
+                    patrol(board, current, citizenid).signature === crew.signature
+            },
+            action: () => assign(id, citizenid, detach, scope),
+        })
+        if (!group) return [{ divider: true }, item(detach ? `Remove from #${id}` : `Assign to #${id}`)]
+        return [
+            { divider: true },
+            item(detach ? `Remove group (${count}) from #${id}` : `Assign group (${count}) to #${id}`),
+            item(detach ? `Remove officer only from #${id}` : `Assign officer only to #${id}`, 'individual'),
+        ]
+    }
+
     function openUnitMenu(e, u) {
         const s = statusOf(u.service, u.status)
-        const selectedCall = board.calls.find(c => c.id === board.selected)
-        const onSelected = selectedCall?.units.some(a => a.citizenid === u.citizenid)
-        const myChannels = [me.channel, me.channel2].filter(Boolean)
-        const isSelf = u.citizenid === me.citizenid
-        const sameGroup = !!(me.group && u.group && me.group === u.group)
+        const { citizenid, group, channel } = u
+        const { group: myGroup, channel: radio1, channel2: radio2 } = me
+        const currentUnit = () => board.units.list.find(row => row.citizenid === citizenid)
+        const isSelf = citizenid === me.citizenid
+        const sameGroup = !!myGroup && myGroup === group
         const canJoinTarget = !isSelf && canGroup && u.service === me.service && !sameGroup
-
-        const callItems = u.calls
-            .map(id => callById.get(id))
-            .filter(Boolean)
-            .flatMap(c => [
+        const callItems = u.calls.flatMap((id, i) => {
+            const call = callById.get(id)
+            if (!call) return []
+            const crew = patrol(board, call, me.citizenid)
+            const linked = () => currentUnit()?.calls.includes(id) && callById.has(id)
+            return [
                 {
                     icon: 'bell',
-                    label: `View ${c.code} · #${c.id}`,
-                    action: () => choose(c.id),
+                    label: `View ${call.code} · #${id}`,
+                    hint: i === 0 && u.calls.length > 1 ? 'Primary' : '',
+                    valid: linked,
+                    action: () => choose(id),
                 },
-                !c.mine && {
+                !call.mine && {
                     icon: 'tick',
-                    label: `Attach to ${c.code} · #${c.id}`,
-                    action: () => act('attach', { id: c.id, detach: false }),
+                    label: myGroup ? `Attach group (${crew.attachCount}) to #${id}` : `Attach to ${call.code} · #${id}`,
+                    disabled: me.status === 'out',
+                    valid: () => linked() && !callById.get(id).mine && me.group === myGroup &&
+                        patrol(board, callById.get(id), me.citizenid).signature === crew.signature,
+                    action: () => act('attach', { id, detach: false }),
                 },
-            ])
+            ]
+        })
 
         openMenu(e, {
             title: `${u.callsign ? u.callsign + ' · ' : ''}${u.name}`,
@@ -111,39 +156,33 @@
                     label: `Join ${u.callsign || u.name}'s unit`,
                     hint: 'Group',
                     active: true,
-                    action: () => act('joinGroup', { citizenid: u.citizenid }, `Joined ${u.callsign || u.name}'s unit`),
+                    valid: () => me.group === myGroup && currentUnit()?.service === me.service && currentUnit().group === group,
+                    action: () => act('joinGroup', { citizenid }, `Joined ${u.callsign || u.name}'s unit`),
                 },
-                (sameGroup || (isSelf && me.group)) && {
-                    icon: 'x',
-                    label: 'Leave patrol group',
-                    danger: true,
-                    action: () => act('leaveGroup', {}, 'Left patrol group'),
-                },
+                (sameGroup || isSelf) && leaveGroupItem(),
                 (canJoinTarget || sameGroup || (isSelf && me.group)) && { divider: true },
                 !isSelf && u.status !== 'out' && u.service !== 'hospital' && me.service !== 'hospital' && {
                     icon: 'pin',
                     label: 'Set GPS to unit',
-                    action: () => act('locate', { citizenid: u.citizenid }, 'GPS set'),
+                    valid: () => currentUnit() && currentUnit().status !== 'out',
+                    action: () => act('locate', { citizenid }, 'GPS set'),
                 },
-                !isSelf && u.channel && !myChannels.includes(u.channel) && {
+                !isSelf && channel && ![radio1, radio2].includes(channel) && {
                     icon: 'tower',
-                    label: `Join their radio (CH${u.channel})`,
+                    label: `Join their radio (CH${channel})`,
                     hint: 'R1',
-                    action: () => act('joinRadio', { channel: u.channel, slot: 1 }, `Joined CH ${u.channel}`),
+                    valid: () => currentUnit()?.channel === channel && me.channel === radio1 && me.channel2 === radio2,
+                    action: () => act('joinRadio', { channel, slot: 1 }, `Joined CH ${channel}`),
                 },
+                ...assignmentItems(u),
+                callItems.length && { divider: true },
                 ...callItems,
-                me.canAssign && selectedCall && { divider: true },
-                me.canAssign && selectedCall && {
-                    icon: onSelected ? 'x' : 'tick',
-                    label: onSelected ? `Remove from #${selectedCall.id}` : `Assign to #${selectedCall.id}`,
-                    danger: onSelected,
-                    action: () => assign(selectedCall.id, u.citizenid, onSelected),
-                },
                 { divider: true },
                 {
                     icon: 'user',
                     label: 'Open profile in MDT',
-                    action: () => act('openMdt', { kind: 'person', value: u.citizenid }),
+                    valid: currentUnit,
+                    action: () => act('openMdt', { kind: 'person', value: citizenid }),
                 },
             ],
         })
@@ -181,7 +220,7 @@
             <button class="tool panic-btn" title="Send panic alarm" aria-label="Panic alarm" onclick={() => act('panic', {}, 'Panic sent')}>
                 <Icon name="panic" size={14} />
             </button>
-            <button class="tool" class:current={!!drawer || board.personal} title="More unit actions (or right-click header)" aria-label="Unit actions menu" onclick={openHeaderMenu}>
+            <button class={['tool', { current: !!drawer || board.personal }]} title="More unit actions (or right-click header)" aria-label="Unit actions menu" aria-haspopup="menu" onclick={openHeaderMenu}>
                 <Icon name="more" size={15} />
             </button>
         </div>
@@ -199,8 +238,7 @@
         <div class="status-pills">
             {#each myStatuses as s (s.value)}
                 <button
-                    class="st-pill"
-                    class:on={me.status === s.value}
+                    class={['st-pill', { on: me.status === s.value }]}
                     title="{s.code ? s.code + ' · ' : ''}{s.label}"
                     aria-pressed={me.status === s.value}
                     style="--tone:var(--tone-{s.tone})"
@@ -228,6 +266,9 @@
             {#if me.service !== 'hospital'}<Row label="Route to assigned calls"><Toggle checked={board.prefs.route} onchange={v => preference({ route: v })} /></Row>{/if}
             {#if me.service === 'police'}
                 <Row label="Plate reader" description="Scan vehicles ahead and behind."><Toggle checked={board.prefs.reader} onchange={v => preference({ reader: v })} /></Row>
+                <Button size="sm" variant="outline" disabled={!board.reader || !(board.focus || board.console)}
+                    onclick={() => board.positionReader = true}>Position plate reader</Button>
+                {#if !board.reader}<p class="sub">Enable the reader in a patrol vehicle to position it.</p>{/if}
                 <div class="sheet">
                     <Input label="Speed alert limit" type="number" hint="0 to 250 in HUD units · 0 turns off" bind:value={limit} />
                     <Button size="sm" disabled={!validLimit || +limit === board.prefs.readerLimit} onclick={() => preference({ readerLimit: +limit })}>Save speed limit</Button>
@@ -258,9 +299,9 @@
     {:else}
         <div class="scroll unit-list">
             {#each groups as group (group[0].citizenid)}
-                {@const isPatrolGroup = group.length > 1 && !!group[0].group}
-                {@const isMyGroup = isPatrolGroup && group[0].group === me.group}
-                <div class="u-group" class:shared={group.length > 1} class:my-group={isMyGroup}>
+                {const isPatrolGroup = $derived(group.length > 1 && !!group[0].group)}
+                {const isMyGroup = $derived(isPatrolGroup && group[0].group === me.group)}
+                <div class={['u-group', { shared: group.length > 1, 'my-group': isMyGroup }]}>
                     {#if isPatrolGroup}
                         <div class="group-bar">
                             <span class="group-label">Unit Group · {group.length}</span>
@@ -270,17 +311,15 @@
                         </div>
                     {/if}
                     {#each group as u, j (u.citizenid)}
-                        {@const s = statusOf(u.service, u.status)}
-                        {@const active = board.console && board.unit === u.citizenid}
-                        {@const pos = board.positions[u.citizenid]}
-                        {@const primaryCall = u.calls.length ? callById.get(u.calls[0]) : null}
+                        {const s = $derived(statusOf(u.service, u.status))}
+                        {const active = $derived(board.console && board.unit === u.citizenid)}
+                        {const pos = $derived(board.positions[u.citizenid])}
+                        {const primaryCall = $derived(u.calls.length ? callById.get(u.calls[0]) : null)}
                         <button
-                            class="u-row"
-                            class:active
-                            class:indent={j > 0}
-                            class:is-me={u.citizenid === me.citizenid}
+                            class={['u-row', { active, indent: j > 0, 'is-me': u.citizenid === me.citizenid }]}
                             style="--tone:var(--tone-{s.tone})"
                             title="Click or right-click for unit actions (Join unit, GPS, MDT)"
+                            aria-haspopup={board.console ? undefined : 'menu'}
                             onclick={(e) => onUnitClick(e, u)}
                             oncontextmenu={(e) => openUnitMenu(e, u)}
                             draggable={board.console && board.me.canAssign}
@@ -292,7 +331,10 @@
                             </span>
 
                             {#if primaryCall}
-                                <span class="code-pill" style="--tone:var(--tone-{PRIORITY_TONE[primaryCall.priority]})">{primaryCall.code}</span>
+                                <span class="code-pill" style="--tone:var(--tone-{PRIORITY_TONE[primaryCall.priority]})"
+                                    title="Primary call #{primaryCall.id} · {primaryCall.title}">
+                                    {primaryCall.code} #{primaryCall.id}{u.calls.length > 1 ? ' +' + (u.calls.length - 1) : ''}
+                                </span>
                             {/if}
 
                             <span class="u-ident">

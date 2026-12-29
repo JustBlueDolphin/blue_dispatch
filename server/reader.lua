@@ -21,51 +21,115 @@ local function stolenList()
         ORDER BY stolen_at DESC, vehicle_id]])
 end
 
-local wanted, bolos, refreshAt = {}, {}, 0
+local feeds = {
+    { kind = 'stolen', resource = 'blue_vin', read = stolenList, rows = {}, due = 0 },
+    { kind = 'bolo', resource = 'blue_mdt', read = function() return exports.blue_mdt:ActiveBolos() end, rows = {}, due = 0 },
+}
+local wanted, stale, bolos, stolen = {}, {}, {}, {}
 local plates, crews, recent, rates = {}, {}, {}, {}
 
-function reader.wanted()
-    local now = os.time()
-    if now < refreshAt then return wanted end
-    refreshAt = now + 60 -- reserve before either dependency can yield
-    local list, index = {}, {}
-    if started('blue_vin') then
-        local ok, rows = pcall(stolenList)
-        if ok and type(rows) == 'table' then
-            for _, row in ipairs(rows) do
-                local plate = plateOf(row.plate)
-                if plate then
-                    list[#list + 1] = {
-                        id = row.id or plate, kind = 'stolen', plate = plate, model = policy.text(row.model, 60),
-                        text = 'Reported stolen', created = tonumber(row.created) or 0, mdt = false,
-                    }
-                end
+local function readFeed(feed)
+    local rows, err = feed.read()
+    if err or type(rows) ~= 'table' or (next(rows) and not rows[1]) then return end
+    local list = {}
+    for _, row in ipairs(rows) do
+        if type(row) ~= 'table' then return end
+        local plate = plateOf(row.plate)
+        if feed.kind == 'stolen' then
+            if plate then
+                list[#list + 1] = {
+                    id = row.id or plate, kind = 'stolen', plate = plate, model = policy.text(row.model, 60),
+                    text = 'Reported stolen', created = tonumber(row.created) or 0, mdt = false,
+                }
             end
+        elseif type(row.id) == 'number' or type(row.id) == 'string' then
+            list[#list + 1] = {
+                id = row.id, kind = 'bolo', plate = plate, model = policy.text(row.model, 60),
+                name = policy.text(row.name, 80), text = policy.text(row.text, 300) or 'Active BOLO',
+                by = policy.text(row.by, 80), created = tonumber(row.created) or 0, mdt = true,
+            }
+        else
+            return
         end
     end
-    if started('blue_mdt') then
-        local ok, rows = pcall(function() return exports.blue_mdt:ActiveBolos() end)
-        if ok and type(rows) == 'table' then
-            for _, row in ipairs(rows) do
-                if type(row) == 'table' and (type(row.id) == 'number' or type(row.id) == 'string') then
-                    list[#list + 1] = {
-                        id = row.id, kind = 'bolo', plate = plateOf(row.plate), model = policy.text(row.model, 60),
-                        name = policy.text(row.name, 80), text = policy.text(row.text, 300) or 'Active BOLO',
-                        by = policy.text(row.by, 80), created = tonumber(row.created) or 0, mdt = true,
-                    }
-                end
-            end
+    return list
+end
+
+local function refresh(feed, now)
+    if feed.busy or now < feed.due then return false end
+    local state = GetResourceState(feed.resource)
+    if state == 'missing' and not feed.expected then
+        feed.due = now + 60
+        return false
+    end
+    feed.expected = true
+    local ok, rows
+    if state == 'started' then
+        local token = {}
+        feed.busy = token
+        ok, rows = pcall(readFeed, feed)
+        if feed.busy ~= token then return false end -- stopped or restarted while the query yielded
+        feed.busy = nil
+    end
+    if ok and rows and started(feed.resource) then
+        feed.rows, feed.lastGood, feed.due = rows, now, now + 60
+        stale[feed.kind] = nil
+    else
+        stale[feed.kind] = feed.lastGood or 0
+        feed.due = os.time() + 5
+    end
+    return true
+end
+
+local function publish()
+    -- The board holds this list between refreshes. Publish a retry to that same table without yielding.
+    for i = #wanted, 1, -1 do wanted[i] = nil end
+    for _, feed in ipairs(feeds) do
+        for _, row in ipairs(feed.rows) do
+            row.stale = stale[feed.kind] and true or nil
+            wanted[#wanted + 1] = row
         end
     end
-    table.sort(list, function(a, b)
+    table.sort(wanted, function(a, b)
         if a.created ~= b.created then return a.created > b.created end
         if a.kind ~= b.kind then return a.kind < b.kind end
         return tostring(a.id) < tostring(b.id)
     end)
-    for _, row in ipairs(list) do
-        if row.kind == 'bolo' and row.plate and not index[row.plate] then index[row.plate] = row end
+    bolos, stolen = {}, {}
+    for _, row in ipairs(wanted) do
+        local index = row.kind == 'bolo' and bolos or stolen
+        if row.plate and not index[row.plate] then index[row.plate] = row end
     end
-    wanted, bolos = list, index
+end
+
+local retryPending = false
+local function retry()
+    if retryPending then return end
+    retryPending = true
+    SetTimeout(5000, function()
+        retryPending = false
+        for _, unit in pairs(viewers.current) do
+            if unit.service == 'police' or unit.service == 'dispatch' then
+                reader.wanted()
+                return
+            end
+        end
+    end)
+end
+
+function reader.wantedStatus()
+    return stale
+end
+
+function reader.wanted()
+    local changed = false
+    for _, feed in ipairs(feeds) do
+        if refresh(feed, os.time()) then changed = true end
+    end
+    if changed then
+        publish()
+        if next(stale) then retry() end
+    end
     return wanted
 end
 
@@ -78,14 +142,24 @@ local function lookup(plate, now)
     entry = { expires = now + 60, flags = {} }
     plates[plate] = entry
     local registered, checked
-    if started('blue_vin') then
-        local ok, vin = pcall(function() return exports.blue_vin:GetVinByPlate(plate) end)
-        checked = ok
-        if ok and vin then
+    local vinState = GetResourceState('blue_vin')
+    if vinState == 'started' then
+        local ok, vin, err = pcall(function() return exports.blue_vin:GetVinByPlate(plate) end)
+        checked = ok and not err
+        if checked and vin then
             registered = true
-            local success, result = pcall(function() return exports.blue_vin:IsStolen(vin) end)
-            entry.stolen = success and result == true
+            local success, result, failure = pcall(function() return exports.blue_vin:IsStolen(vin) end)
+            checked = success and not failure
+            if checked and type(result) == 'boolean' then
+                entry.stolen = result
+            else
+                entry.unavailable = true
+            end
         end
+    end
+    if not checked and (vinState ~= 'missing' or stale.stolen) then
+        entry.unavailable = true
+        entry.expires = now + 5
     end
     if started('blue_mdt') then
         local ok, result = pcall(function() return exports.blue_mdt:PlateFlags(plate) end)
@@ -116,9 +190,13 @@ local function details(plate, entry)
         flags[#flags + 1] = { kind = kind, text = text, tone = tone }
         if kind ~= 'smog' then reasons[#reasons + 1] = text end
     end
-    local bolo = started('blue_mdt') and bolos[plate]
-    if entry.stolen and started('blue_vin') then add('stolen', 'Reported stolen', 'red') end
-    if bolo then add('bolo', 'BOLO: ' .. bolo.text, 'red') end
+    local bolo = bolos[plate]
+    if entry.stolen and started('blue_vin') then
+        add('stolen', 'Reported stolen', 'red')
+    elseif entry.unavailable and stolen[plate] and stale.stolen then
+        add('stolen', 'Cached stolen report. Verify status', 'red')
+    end
+    if bolo then add('bolo', (bolo.stale and 'Cached BOLO: ' or 'BOLO: ') .. bolo.text, 'red') end
     if started('blue_mdt') then
         for _, flag in ipairs(entry.flags) do add(flag.kind, flag.text, flag.tone) end
     end
@@ -131,7 +209,7 @@ local function details(plate, entry)
     for _, flag in ipairs(flags) do if tone ~= 'red' then tone = flag.tone end end
     local alarm = #reasons > 0 and flags[1].kind or nil
     local text = table.concat(reasons, '. ')
-    if alarm == 'bolo' and #reasons == 1 then text = bolo.text end
+    if alarm == 'bolo' and not bolo.stale and #reasons == 1 then text = bolo.text end
     return flags, tone, smog, alarm, text, bolo and bolo.model or nil
 end
 
@@ -276,7 +354,7 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
     local remaining = alarm and math.max(0, (crew.hits[plate] or 0) - now - 165) or 0
     local carId = NetworkGetNetworkIdFromEntity(car)
     local function deliver(to, citizenid)
-        TriggerClientEvent('blue_dispatch:client:reading', to, carId, netId, plate, flags, smog, remaining, read)
+        TriggerClientEvent('blue_dispatch:client:reading', to, carId, netId, plate, flags, smog, remaining, read, entry.unavailable)
         if hit then notify(to, citizenid, hit) end
     end
     deliver(src, cid)
@@ -297,9 +375,19 @@ AddEventHandler('playerDropped', function()
 end)
 
 AddEventHandler('entityRemoved', function(entity) crews[entity] = nil end)
-AddEventHandler('onResourceStop', function(name)
-    if name == 'blue_vin' then plates = {} end
-    if name == 'blue_mdt' then bolos = {} end
-end)
+local function resourceChanged(name)
+    for _, feed in ipairs(feeds) do
+        if name == feed.resource then
+            plates = {}
+            feed.busy, feed.expected, feed.due = nil, true, 0
+            stale[feed.kind] = feed.lastGood or 0
+            publish()
+            retry()
+            return
+        end
+    end
+end
+AddEventHandler('onResourceStop', resourceChanged)
+AddEventHandler('onResourceStart', resourceChanged)
 
 return reader

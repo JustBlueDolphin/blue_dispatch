@@ -35,7 +35,7 @@ function policy.text(value, max)
     if #value > 8192 or not utf8.len(value) then return nil end
     value = value:gsub('%c', ' '):gsub('^%s+', ''):reverse():gsub('^%s+', ''):reverse()
     if value == '' then return nil end
-    if #value > max then value = value:sub(1, utf8.offset(value, 0, max + 1) - 1) end
+    if utf8.len(value) > max then value = value:sub(1, utf8.offset(value, max + 1) - 1) end
     if value == '' then return nil end
     return value
 end

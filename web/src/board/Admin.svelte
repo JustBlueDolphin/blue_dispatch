@@ -1,9 +1,31 @@
 <script>
     import { Button, HintBar, Input, Panel, Toggle, Tabs, Row, isBrowser } from '$kit'
     import { board, escape as close, list } from '../lib/store.svelte.js'
-    import { act } from '../lib/nui.js'
+    import { act, request } from '../lib/nui.js'
+    import { check } from '../lib/toast.svelte.js'
+    import { settings as normalise } from '../lib/messages.js'
 
     const start = board.admin
+    let baseline = $state.snapshot(start)
+    let revision = $state(start.revision ?? 0)
+    let needsRepair = $state(!!start.needsRepair)
+    let repair = $state(false)
+    let conflict = $state(null)
+    const labels = {
+        dispatcherJobs: 'Dispatcher jobs', producers: 'Alert producers', autoCloseMinutes: 'Auto-close',
+        cooldown: '911 cooldown', channels: 'Radio channels', popups: 'Popups', autoOnScene: 'Automatic arrival',
+        plateReader: 'Plate reader', unitsOnMap: 'Map units', supervisorGrade: 'Supervisor grade',
+        remindSeconds: 'Reminders', smogLimit: 'Smog limit', quietZones: 'Quiet zones', alerts: 'Witness reports',
+    }
+    function comparable(value) {
+        if (value === null || typeof value !== 'object') return value
+        return Object.keys(value).sort().map(key => [key, comparable(value[key])])
+    }
+    function changedFields(latest) {
+        return Object.keys(labels).filter(key =>
+            JSON.stringify(comparable(baseline[key])) !== JSON.stringify(comparable(latest[key]))
+        ).map(key => labels[key])
+    }
     const sections = ['Operations','Alerts','Quiet zones','Access','Radio'].map(label=>({value:label,label}))
     const preview = isBrowser && new URLSearchParams(location.search).get('tab')
     let tab = $state(sections.some(s=>s.value===preview)?preview:'Operations')
@@ -24,19 +46,19 @@
         locating = false
         if (point) zones.push({label:'', x:point.x, y:point.y, radius:100})
     }
-    let jobs = $state(list(start.dispatcherJobs))
+    let jobs = $state([...list(start.dispatcherJobs)])
     let job = $state('')
-    let producers = $state(
-        Object.entries(start.producers ?? {}).map(([resource, services]) => ({
-            resource,
-            police: list(services).includes('police'),
-            ems: list(services).includes('ems'),
-            hospital: list(services).includes('hospital'),
-        })),
-    )
+    const producerRows = items => Object.entries(items ?? {}).map(([resource, services]) => ({
+        resource,
+        police: list(services).includes('police'),
+        ems: list(services).includes('ems'),
+        hospital: list(services).includes('hospital'),
+    }))
+    const channelRows = items => Object.entries(items ?? {}).map(([channel, name]) => ({ channel, name }))
+    let producers = $state(producerRows(start.producers))
     let autoClose = $state(String(start.autoCloseMinutes ?? 30))
     let cooldown = $state(String(start.cooldown ?? 60))
-    let channels = $state(Object.entries(start.channels ?? {}).map(([channel, name]) => ({ channel, name })))
+    let channels = $state(channelRows(start.channels))
     let popups = $state(start.popups !== false)
     // Errors show once a field has been left (blur first), or after a save attempt.
     let touched = $state({})
@@ -80,11 +102,39 @@
         job = ''
     }
 
+    function loadLatest() {
+        const latest = $state.snapshot(conflict.latest)
+        baseline = latest
+        board.admin = latest
+        revision = latest.revision
+        needsRepair = !!latest.needsRepair
+        repair = false
+        jobs = [...list(latest.dispatcherJobs)]
+        job = ''
+        producers = producerRows(latest.producers)
+        channels = channelRows(latest.channels)
+        alerts = $state.snapshot(latest.alerts)
+        zones = $state.snapshot(latest.quietZones)
+        autoClose = String(latest.autoCloseMinutes)
+        cooldown = String(latest.cooldown)
+        supervisorGrade = latest.supervisorGrade
+        remindSeconds = latest.remindSeconds
+        smogLimit = latest.smogLimit
+        autoOnScene = latest.autoOnScene
+        plateReader = latest.plateReader
+        unitsOnMap = latest.unitsOnMap
+        popups = latest.popups
+        conflict = null
+        tried = false
+        touched = {}
+    }
+
     async function save() {
         tried = true
         if (!valid) { tab = invalidTab; return }
-        if (saving) return
+        if (saving || locating || conflict || (needsRepair && !repair)) return
         const settings = {
+            revision, repair,
             dispatcherJobs: jobs,
             producers: Object.fromEntries(
                 producers.map((p) => [p.resource.trim(), [...(p.police ? ['police'] : []), ...(p.ems ? ['ems'] : []), ...(p.hospital ? ['hospital'] : [])]]),
@@ -97,8 +147,21 @@
             alerts: Object.fromEntries(Object.entries(alerts).map(([k,a])=>[k,{on:!!a.on,cooldown:+a.cooldown}])),
         }
         saving = true
-        await act('adminSave', settings, 'Dispatch settings saved')
+        const session = board.admin
+        const result = await request('adminSave', settings)
         saving = false
+        if (board.admin !== session) return
+        if (result.conflict && result.current) {
+            const latest = normalise(result.current, board.alertKinds)
+            conflict = { latest, fields: changedFields(latest) }
+            return
+        }
+        if (check(result, 'Dispatch settings saved')) {
+            revision = result.revision ?? revision
+            repair = needsRepair = false
+            baseline = $state.snapshot({ ...settings, revision, needsRepair, repair })
+            board.admin = baseline
+        }
     }
 </script>
 
@@ -106,11 +169,24 @@
     <div class="flex w-full items-center gap-2">
         <div class="flex-1"><HintBar hints={[{ key: 'Esc', label: 'Close', onclick: close }]} /></div>
         {#if tried && invalidTab}<span class="error">Check {invalidTab}{job.trim() && invalidTab==='Access'?' · add or clear the job':''}</span>{/if}
-        <Button disabled={saving || locating} onclick={save}>{saving ? 'Saving' : 'Save settings'}</Button>
+        <Button disabled={saving || locating || !!conflict || (needsRepair && !repair)} onclick={save}>{saving ? 'Saving' : 'Save settings'}</Button>
     </div>
 {/snippet}
 
 <Panel title="Dispatch settings" subtitle="Saved for the whole server" {footer} class="h-[740px] max-h-full w-[810px] max-w-full">
+    {#if conflict}
+        <section class="sheet stack text-sm" role="alert">
+            <b>Settings changed since you opened this page. Your changes are still here.</b>
+            {#if conflict.fields.length}<p>Changed fields include {conflict.fields.join(', ')}.</p>{/if}
+            <Button variant="outline" size="sm" class="self-start" onclick={loadLatest}>Discard my edits and load saved settings</Button>
+        </section>
+    {:else if needsRepair}
+        <section class="sheet stack text-sm" role="alert">
+            <b>Dispatch could not read the saved settings.</b>
+            <p>Temporary defaults are active. Review dispatcher jobs and alert producers before saving.</p>
+            <label class="line"><input type="checkbox" bind:checked={repair} disabled={saving} />Replace the unreadable settings when I save</label>
+        </section>
+    {/if}
     <Tabs tabs={sections} bind:value={tab} prevKey={null} nextKey={null}/>
     <div class="scroll">
     <fieldset disabled={saving} class="stack text-sm">
@@ -181,7 +257,7 @@
         <h2 class="heading">Witness reports</h2>
         <p class="sub">Set the pause between reports of the same kind. Use 10 to 3600 seconds.</p>
         {#each kinds as k (k.kind)}
-            {@const a = alerts[k.kind]}
+            {const a = $derived(alerts[k.kind])}
             <div class="spread sep">
                 <div class="line"><Toggle checked={a.on} onchange={v=>a.on=v}/><b>{k.label}</b></div>
                 {#if !int(a.cooldown,10,3600)}<p class="error">10 to 3600 seconds</p>{/if}

@@ -1,25 +1,24 @@
 <script>
-    import { tick } from 'svelte'
     import { menu, closeMenu } from './menu.svelte.js'
+    import { say } from './toast.svelte.js'
     import Icon from './Icon.svelte'
 
     let el = $state()
     let pos = $state({ x: 0, y: 0 })
 
     $effect(() => {
-        if (!menu.open) return
-        pos = { x: menu.x, y: menu.y }
-        tick().then(() => {
-            if (!el) return
-            const rect = el.getBoundingClientRect()
-            const pad = 10
-            const maxX = window.innerWidth - rect.width - pad
-            const maxY = window.innerHeight - rect.height - pad
-            pos = {
-                x: Math.max(pad, Math.min(menu.x, maxX)),
-                y: Math.max(pad, Math.min(menu.y, maxY)),
-            }
-        })
+        if (!menu.open || !el) return
+        // Measure the final box, even while the entry animation scales it.
+        const pad = 10
+        pos = {
+            x: Math.max(pad, Math.min(menu.x, window.innerWidth - el.offsetWidth - pad)),
+            y: Math.max(pad, Math.min(menu.y, window.innerHeight - el.offsetHeight - pad)),
+        }
+        el.scrollTop = 0
+        const first = el.querySelector('button:enabled') ?? el
+        first.focus({ preventScroll: true })
+        window.addEventListener('keydown', onKey, true)
+        return () => window.removeEventListener('keydown', onKey, true)
     })
 
     function onWindowDown(e) {
@@ -27,23 +26,51 @@
     }
 
     function onKey(e) {
-        if (menu.open && e.key === 'Escape') {
+        if (!menu.open || !el) return
+        if (e.key === 'Escape') {
             e.preventDefault()
-            e.stopPropagation()
+            e.stopImmediatePropagation()
             closeMenu()
+            return
         }
+        const items = [...el.querySelectorAll('button:enabled')]
+        const i = items.indexOf(document.activeElement)
+        let next
+        switch (e.key) {
+            case 'Home': next = 0; break
+            case 'End': next = items.length - 1; break
+            case 'ArrowDown': next = i + 1; break
+            case 'ArrowUp': next = i - 1; break
+            case 'Tab': next = i + (e.shiftKey ? -1 : 1); break
+            default: {
+                if (e.key.length !== 1 || !e.key.trim() || e.altKey || e.ctrlKey || e.metaKey) return
+                const order = items.slice(i + 1).concat(items.slice(0, i + 1))
+                const match = order.find(item => item.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase()))
+                if (!match) return
+                next = items.indexOf(match)
+            }
+        }
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (!items.length) return
+        const target = items[(next + items.length) % items.length]
+        target.focus({ preventScroll: true })
+        target.scrollIntoView({ block: 'nearest' })
     }
 
     function run(item) {
-        if (item.disabled) return
+        if (!menu.open || item.disabled || !menu.items.includes(item)) return
         closeMenu()
+        if (item.valid && !item.valid()) {
+            say('Dispatch details changed. Reopen the menu to try again.', true)
+            return
+        }
         item.action?.()
     }
 </script>
 
 <svelte:window
     onpointerdown={onWindowDown}
-    onkeydown={onKey}
     onscroll={() => menu.open && closeMenu()}
     onresize={() => menu.open && closeMenu()}
 />
@@ -53,6 +80,7 @@
         bind:this={el}
         class="ctx-menu"
         role="menu"
+        aria-label={menu.title || 'Actions'}
         tabindex="-1"
         style:left="{pos.x}px"
         style:top="{pos.y}px"
@@ -71,17 +99,16 @@
                     <div class="ctx-sep" role="separator"></div>
                 {:else}
                     <button
-                        class="ctx-item"
-                        class:danger={item.danger}
-                        class:active={item.active}
+                        class={['ctx-item', { danger: item.danger, active: item.active }]}
                         role="menuitem"
+                        tabindex="-1"
                         disabled={item.disabled}
                         onclick={() => run(item)}
                     >
                         {#if item.icon}
                             <span class="ctx-icon"><Icon name={item.icon} size={14} /></span>
                         {/if}
-                        <span class="ctx-label truncate">{item.label}</span>
+                        <span class="ctx-label">{item.label}</span>
                         {#if item.hint}
                             <span class="ctx-hint">{item.hint}</span>
                         {/if}
@@ -96,12 +123,15 @@
     .ctx-menu {
         position: fixed;
         z-index: 60;
-        min-width: 196px;
-        max-width: 260px;
+        min-width: min(196px, 100vw - 20px);
+        max-width: min(280px, 100vw - 20px);
+        max-height: calc(100vh - 20px);
         background: var(--pop);
         border-radius: var(--radius);
         box-shadow: 0 12px 30px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--border-strong);
-        overflow: hidden;
+        overflow-x: hidden;
+        overflow-y: auto;
+        overscroll-behavior: contain;
         color: var(--text);
         animation: ctx-in 90ms var(--ease);
     }
@@ -182,6 +212,7 @@
     .ctx-label {
         flex: 1;
         min-width: 0;
+        overflow-wrap: anywhere;
     }
     .ctx-hint {
         flex: none;

@@ -2,7 +2,7 @@
     let { label, sublabel = null, meta = null, selected = false, active = false, activeLabel = 'Equipped', onclick, children } = $props()
 </script>
 
-<button class="tile" class:selected {onclick}>
+<button class={['tile', { selected }]} {onclick}>
     <div class="media">
         {@render children?.()}
     </div>

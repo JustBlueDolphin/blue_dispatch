@@ -24,7 +24,7 @@
         <h1 class="line"><Icon name="radio" size={23}/>Dispatch</h1>
         <Tabs {tabs} bind:value={board.tab} prevKey={null} nextKey={null}/>
         <div class="line ml-auto">
-            <span class="signal" class:amber={!free}>{free} available</span>
+            <span class={['signal', { amber: !free }]}>{free} available</span>
             <span class="num">{board.me.callsign || board.me.name}</span>
             <span class="num">{time(clock.now)}</span>
         </div>

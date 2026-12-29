@@ -1,6 +1,7 @@
 import { onMessage } from '$kit'
 import { request, act } from './nui.js'
 import { say } from './toast.svelte.js'
+import { callIntent, discardIntents } from './menu.svelte.js'
 import { actions, initial, receive, select, watch, finishLog } from './messages.js'
 import { tone } from './tone.js'
 export { list, draftKey, normCall } from './messages.js'
@@ -12,12 +13,18 @@ export const tickClock = () => clock.now = Date.now() / 1000 + board.skew
 for (const name of actions) {
     onMessage(name, data => {
         if (name === 'tone') return tone(data?.name, board.prefs.volume)
+        const session = board.session
+        const consoleOpen = board.console
         receive(board, name, data)
+        if (board.session !== session || name === 'init' || name === 'admin' || board.console !== consoleOpen ||
+            (name === 'visible' && (!board.shown || !board.focus)) ||
+            (callIntent.mode && callIntent.id !== board.selected)) discardIntents()
         if (name === 'init' || name === 'visible' || name === 'console') tickClock()
     })
 }
 
 export function choose(id = null, unit = null) {
+    if (callIntent.mode && callIntent.id !== id) discardIntents()
     select(board, id, unit)
 }
 
@@ -41,16 +48,22 @@ export function statusOf(service, value) {
     return statusList({ service }).find(s => s.value === value) ?? { value, label: value ?? 'Unknown', tone: 'grey' }
 }
 
-let escaping = false
+let escaping = null
 export async function escape() {
-    if (escaping) return
-    escaping = true
+    if (board.positionReader) { board.positionReader = false; return }
+    const session = board.session
+    if (escaping === session) return
+    escaping = session
+    discardIntents()
     const admin = !!board.admin
     const consoleOpen = board.console
     const closed = admin && await request('adminClose')
+    if (board.session !== session) return
     const exited = consoleOpen && await request('closeConsole')
+    if (board.session !== session) return
     const released = await request('focus', { on: false })
-    escaping = false
+    if (board.session !== session) return
+    escaping = null
     if (released.ok) board.focus = false
     if (exited?.ok) board.console = false
     if (admin && (closed?.ok || released.ok)) board.admin = null
@@ -62,6 +75,8 @@ export async function preference(change) {
     const session = board.session
     if (await act('prefs', change) && board.session === session) Object.assign(board.prefs, change)
 }
-export async function assign(id, citizenid, detach = false) {
-    return act('attach', { id, citizenid, detach }, detach ? 'Unit removed' : 'Unit assigned to #' + id)
+export async function assign(id, citizenid, detach = false, scope) {
+    const grouped = scope !== 'individual' && board.units.list.find(u => u.citizenid === citizenid)?.group
+    const target = grouped ? 'Group' : 'Unit'
+    return act('attach', { id, citizenid, detach, scope }, target + (detach ? ' removed from #' : ' assigned to #') + id)
 }

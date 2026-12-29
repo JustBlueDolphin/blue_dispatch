@@ -2,7 +2,7 @@
     let { checked = false, onchange } = $props()
 </script>
 
-<button class="toggle" class:on={checked} onclick={() => onchange?.(!checked)} role="switch" aria-checked={checked} aria-label="Toggle">
+<button class={['toggle', { on: checked }]} onclick={() => onchange?.(!checked)} role="switch" aria-checked={checked} aria-label="Toggle">
     <span></span>
 </button>
 

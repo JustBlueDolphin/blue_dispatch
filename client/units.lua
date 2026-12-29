@@ -48,7 +48,7 @@ function units.draw(positions, serverIds)
             SetBlipRotation(blip, math.ceil(pos[3]))
             local name = (u.callsign or u.dept) .. ' ' .. (u.name:match('%S+$') or u.name)
             local status = labels[u.status] or u.status
-            if u.calls[1] then status = status .. ' #' .. u.calls[#u.calls] end
+            if u.calls[1] then status = status .. ' #' .. u.calls[1] end
             BeginTextCommandSetBlipName('STRING')
             AddTextComponentSubstringPlayerName(name .. ' · ' .. status)
             EndTextCommandSetBlipName(blip)
