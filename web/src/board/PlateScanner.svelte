@@ -3,9 +3,10 @@
     import { board } from '../lib/store.svelte.js'
     import { openMenu } from '../lib/menu.svelte.js'
     import { act } from '../lib/nui.js'
-    import { dateTime, time, hitLabel } from '../lib/format.js'
+    import { dateTime, time, hitLabel, speedLabel, smogLabel } from '../lib/format.js'
     import Icon from '../lib/Icon.svelte'
 
+    let { condensed = false, driving = false } = $props()
     let side = $state('front')
     let mode = $state('scanner') // 'scanner' | 'run' | 'history'
     let query = $state('')
@@ -13,7 +14,6 @@
     let lookup = $state.raw(null)
 
     const reader = $derived(board.reader)
-    const unit = $derived(reader?.unit === 'kmh' ? 'km/h' : 'mph')
     const limit = $derived(reader?.limit ?? board.prefs.readerLimit ?? 0)
 
     // A lookup owns the entire display until the officer returns to the current live read.
@@ -24,12 +24,19 @@
     const shownColor = $derived(active?.color || '—')
     const shownOwner = $derived(lookup ? lookup.owner || 'Unknown' : '—')
     const queryResult = $derived(!busy && lookup?.plate === query.trim().toUpperCase() ? lookup : null)
-    const shownSpeed = $derived(active?.speed != null ? `${active.speed}${unit}` : '—')
+    const shownSpeed = $derived(speedLabel(active?.speed, reader?.unit))
     const shownSmog = $derived(active?.smog)
     const shownAt = $derived(active?.at)
     const flags = $derived(active?.flags ?? [])
     const flagText = $derived(flags.map(f => f.text || f.kind).join(' · '))
     const flagTone = $derived(flags.some(f => f.tone === 'red') ? 'red' : flags.length ? 'amber' : null)
+
+    const idle = $derived(mode === 'scanner' && !active)
+    const title = $derived(lookup && (mode === 'scanner' || driving || condensed) ? 'Plate lookup' : 'Plate reader')
+    let queryField = $state()
+    $effect(() => {
+        if (mode === 'run' && queryField && !driving && !condensed) queryField.focus()
+    })
 
     async function runPlate(plate) {
         if (busy || plate === '') return
@@ -57,11 +64,12 @@
     }
 
     function openScannerMenu(e, record = mode === 'scanner' ? active : mode === 'run' ? queryResult : null) {
+        if (condensed || driving) return
         const { plate, model, ownerCitizenid } = record ?? {}
         const nextSide = activeSide === 'front' ? 'rear' : 'front'
         const history = mode === 'history'
         openMenu(e, {
-            title: plate ? `Plate · ${plate}` : 'Plate Scanner',
+            title: plate ? `Plate · ${plate}` : title,
             subtitle: model,
             items: [
                 { icon: 'search', label: 'Run plate manually…', disabled: busy, action: () => { mode = 'run' } },
@@ -80,12 +88,12 @@
                 { divider: true },
                 lookup ? { icon: 'arrow', label: 'Return to live', disabled: busy, action: live } : {
                     icon: 'arrow', disabled: busy,
-                    label: nextSide === 'rear' ? 'Switch to Rear Plate' : 'Switch to Front Plate',
+                    label: nextSide === 'rear' ? 'Switch to rear plate' : 'Switch to front plate',
                     action: () => { side = nextSide; mode = 'scanner' },
                 },
                 {
                     icon: 'clock', disabled: busy,
-                    label: history ? 'Back to Scanner' : `Scan Log (${board.reads.length})`,
+                    label: history ? 'Back to reader' : `Scan log (${board.reads.length})`,
                     action: () => { mode = history ? 'scanner' : 'history' },
                 },
             ],
@@ -94,20 +102,34 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="mdt-panel scanner" aria-label="Plate scanner" oncontextmenu={openScannerMenu}>
+<section class="mdt-panel scanner" aria-label={title} oncontextmenu={openScannerMenu}>
     <header class="mdt-head">
-        <span class="mdt-head-title flex-1">{lookup && mode === 'scanner' ? 'Plate lookup' : 'Plate Scanner'}</span>
-        <button class={['run-btn', { on: mode === 'run' }]} disabled={busy} onclick={() => mode = mode === 'run' ? 'scanner' : 'run'}>
-            <span>Run Plate</span>
-            <Icon name="search" size={13} />
-        </button>
+        <span class="mdt-head-title flex-1">{title}</span>
+        {#if condensed}
+            <span class={['num', { amber: flagText }]}>{shownPlate || 'Standby'}{flagText ? ' · Flagged' : ''}</span>
+        {:else}
+            {#if idle || (driving && !active)}
+                <span class="sub">{reader?.held ? 'On hold' : reader ? 'Scanning…' : 'Standby'}</span>
+            {:else if driving && !lookup}
+                <span class="sub">{activeSide === 'front' ? 'Front plate' : 'Rear plate'}</span>
+            {/if}
+            {#if !driving}
+                <button class={['run-btn', { on: mode === 'run' }]} disabled={busy} aria-expanded={mode === 'run'}
+                    onclick={() => mode = mode === 'run' ? 'scanner' : 'run'}>
+                    Run plate <Icon name="search" size={14} />
+                </button>
+                <button class="tool" title="Plate reader actions and scan log" aria-label="Plate reader actions" aria-haspopup="menu" onclick={openScannerMenu}>
+                    <Icon name="more" size={15} />
+                </button>
+            {/if}
+        {/if}
     </header>
 
-    {#if mode === 'run'}
+    {#if !condensed && !driving && mode === 'run'}
         <div class="run-body">
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
             <div class="line" role="search" onkeydown={(e) => e.key === 'Enter' && runPlate(query.trim())}>
-                <input class="plate-input" type="text" aria-label="Plate" placeholder="Enter plate (e.g. BNZTA523)" disabled={busy} bind:value={query} maxlength={16} />
+                <input bind:this={queryField} class="plate-input" type="text" aria-label="Plate" placeholder="Enter plate (e.g. BNZTA523)" disabled={busy} bind:value={query} maxlength={16} />
                 <Button size="sm" disabled={busy || !query.trim()} onclick={() => runPlate(query.trim())}>{busy ? '…' : 'Run'}</Button>
             </div>
             <div class="spread">
@@ -120,15 +142,15 @@
                 {/if}
             </div>
         </div>
-    {:else if mode === 'history'}
+    {:else if !condensed && !driving && mode === 'history'}
+        <div class="spread history-head">
+            <span class="caption">Recent scans ({board.reads.length})</span>
+            <button class="inline-action" disabled={busy} onclick={() => mode = 'scanner'}>Back</button>
+        </div>
         <div class="history-body scroll">
-            <div class="spread px-1 pb-1">
-                <span class="caption">Recent Scans ({board.reads.length})</span>
-                <button class="inline-action" disabled={busy} onclick={() => mode = 'scanner'}>Back</button>
-            </div>
             {#if board.hits.length}
                 <div class="caption px-1 pb-1">Matches</div>
-                {#each board.hits.slice(0, 4) as h (h)}
+                {#each board.hits as h (h)}
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <div class="hit-row" oncontextmenu={e => openScannerMenu(e, h)}>
                         <div class="spread">
@@ -144,7 +166,7 @@
                 {/each}
             {/if}
             <div class="caption px-1 pt-1 pb-1">Last plates</div>
-            {#each board.reads.slice(0, 10) as r (r)}
+            {#each board.reads as r (r)}
                 <button class="read-row" disabled={busy} onclick={() => runPlate(r.plate)} oncontextmenu={e => openScannerMenu(e, r)}>
                     <span class="num" style="color:{r.tone ? 'var(--tone-' + r.tone + ')' : 'var(--text)'}">{r.plate}</span>
                     <span class="truncate flex-1 text-left sub">{r.model || '—'}</span>
@@ -155,37 +177,42 @@
                 <p class="sub py-3 text-center">No vehicles scanned yet.</p>
             {/each}
         </div>
-    {:else}
+    {:else if !condensed && active}
         <div class="scanner-grid">
             <dl class="meta-col">
-                <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
-                    {#key lookup?.ownerCitizenid}
-                        {#if lookup?.ownerCitizenid}
-                            <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
-                        {:else}{shownOwner}{/if}
-                    {/key}
-                </dd></div>
-                <div><dt>Vehicle Color</dt><dd class="truncate">{shownColor}</dd></div>
-                <div><dt>Vehicle Model</dt><dd class="truncate" title={shownModel}>{shownModel}</dd></div>
+                {#if lookup}
+                    <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
+                        {#key lookup.ownerCitizenid}
+                            {#if lookup.ownerCitizenid && !driving}
+                                <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
+                            {:else}{shownOwner}{/if}
+                        {/key}
+                    </dd></div>
+                {/if}
+                <div><dt>Colour</dt><dd class="truncate">{shownColor}</dd></div>
+                <div><dt>Model</dt><dd class="truncate" title={shownModel}>{shownModel}</dd></div>
                 <div>
                     <dt>Speed</dt>
                     <dd class={['num', { over: limit > 0 && active?.speed > limit }]}>{shownSpeed}</dd>
                 </div>
                 <div>
-                    <dt>Rating</dt>
+                    <dt>Smog</dt>
                     <dd style:color={shownSmog ? `var(--tone-${shownSmog.tone})` : undefined}>
-                        {shownSmog ? `${shownSmog.value} · ${shownSmog.band}` : '—'}
+                        {smogLabel(shownSmog)}
                     </dd>
                 </div>
             </dl>
 
             <div class="plate-col">
-                {#if lookup}
+                {#if !driving && lookup}
                     <button class="run-btn on justify-center" disabled={busy} onclick={live}>Return to live</button>
-                {:else}
-                    <div class="side-toggle">
-                        <button class={{ on: activeSide === 'front' }} onclick={() => side = 'front'}>Front Plate</button>
-                        <button class={{ on: activeSide === 'rear' }} onclick={() => side = 'rear'}>Rear Plate</button>
+                {:else if !driving}
+                    <div class="side-toggle" role="group" aria-label="Plate camera">
+                        {#each ['front', 'rear'] as end}
+                            <button class={{ on: activeSide === end }} aria-pressed={activeSide === end} onclick={() => side = end}>
+                                {end === 'front' ? 'Front' : 'Rear'}
+                            </button>
+                        {/each}
                     </div>
                 {/if}
                 {#key shownPlate}
@@ -196,7 +223,7 @@
                         onclick={() => act('openMdt', { kind: 'plate', value: shownPlate })}
                     >
                         <span class="plate-state">San Andreas</span>
-                        <span class="plate-num" style:font-size={shownPlate.length > 10 ? Math.floor(182 / shownPlate.length) + 'px' : undefined}>{shownPlate || '— — —'}</span>
+                        <span class="plate-num" style:font-size={shownPlate.length > 10 ? Math.max(12, Math.floor(182 / shownPlate.length)) + 'px' : undefined}>{shownPlate || '— — —'}</span>
                         {#if !lookup && (active?.locked || reader?.held)}
                             <span class="plate-lock">LOCKED</span>
                         {/if}
@@ -231,15 +258,18 @@
 
 <style>
     .scanner { flex: none; }
+    .scanner .inline-action { min-height: 28px; }
+    .history-head { padding: 4px 12px 0; }
     .unknown { grid-column: 1 / -1; font-size: 12px; color: var(--tone-amber); }
     .meta-col button { max-width: 100%; }
     .run-btn {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        padding: 3px 8px;
+        gap: 4px;
+        padding: 4px 8px;
+        min-height: 28px;
         border-radius: var(--radius-sm);
-        font-size: 11.5px;
+        font-size: 13px;
         font-weight: 600;
         color: var(--text-muted);
         background: var(--well);
@@ -251,19 +281,19 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding: 10px 11px;
+        padding: 8px 12px;
     }
     .plate-input {
         flex: 1;
         height: 30px;
         padding: 0 9px;
-        font: 600 12.5px var(--font-mono);
+        font: 600 13px var(--font-mono);
         text-transform: uppercase;
     }
 
     .history-body {
         max-height: 164px;
-        padding: 8px 10px;
+        padding: 8px 12px;
         display: flex;
         flex-direction: column;
         gap: 4px;
@@ -279,7 +309,7 @@
         align-items: center;
         gap: 8px;
         width: 100%;
-        padding: 5px 6px;
+        padding: 6px 4px;
         border-radius: var(--radius-sm);
         border-bottom: 1px solid var(--line);
     }
@@ -288,9 +318,9 @@
     .scanner-grid {
         display: grid;
         grid-template-columns: minmax(0, 1fr) 136px;
-        gap: 8px 10px;
-        padding: 9px 11px;
-        align-items: start;
+        gap: 8px;
+        padding: 8px 12px;
+        align-items: center;
     }
 
     .meta-col {
@@ -301,18 +331,18 @@
     }
     .meta-col > div {
         display: grid;
-        grid-template-columns: 78px minmax(0, 1fr);
+        grid-template-columns: 48px minmax(0, 1fr);
         align-items: baseline;
-        gap: 6px;
+        gap: 8px;
     }
     .meta-col dt {
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 600;
         color: var(--text-dim);
         white-space: nowrap;
     }
     .meta-col dd {
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 600;
         color: var(--text);
         min-width: 0;
@@ -322,7 +352,7 @@
     .plate-col {
         display: flex;
         flex-direction: column;
-        gap: 5px;
+        gap: 4px;
         align-items: stretch;
     }
     .side-toggle {
@@ -335,9 +365,10 @@
         box-shadow: inset 0 0 0 1px var(--line);
     }
     .side-toggle button {
-        padding: 3px 2px;
+        padding: 4px;
+        min-height: 28px;
         border-radius: 3px;
-        font-size: 10.5px;
+        font-size: 12px;
         font-weight: 600;
         color: var(--text-muted);
         white-space: nowrap;
@@ -351,7 +382,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        height: 62px;
+        min-height: 64px;
+        overflow-wrap: anywhere;
         padding: 4px 6px;
         border-radius: var(--radius-sm);
         background: #dce5ef;
@@ -369,7 +401,7 @@
         box-shadow: inset 0 0 0 1px var(--line);
     }
     .plate-state {
-        font-size: 9px;
+        font-size: 12px;
         font-weight: 700;
         letter-spacing: 0.08em;
         text-transform: uppercase;
@@ -380,13 +412,11 @@
     .plate-graphic.empty .plate-state { color: var(--text-dim); }
     .plate-num {
         font: 800 18px/1.1 var(--font-mono);
-        letter-spacing: 0.04em;
+        letter-spacing: 0.02em;
     }
     .plate-lock {
-        position: absolute;
-        bottom: 2px;
-        right: 4px;
-        font: 700 8px/1 var(--font-mono);
+        margin-top: 2px;
+        font: 700 12px/1 var(--font-mono);
         padding: 1px 3px;
         border-radius: 2px;
         background: var(--rail);
@@ -394,7 +424,7 @@
     }
     .plate-time {
         text-align: center;
-        font: 600 10.5px/1.2 var(--font-mono);
+        font: 600 12px/1.2 var(--font-mono);
         color: var(--text-dim);
     }
 
@@ -412,7 +442,7 @@
         flex: none;
         padding: 1px 6px;
         border-radius: 3px;
-        font-size: 10.5px;
+        font-size: 12px;
         font-weight: 700;
         text-transform: uppercase;
         background: var(--tone);

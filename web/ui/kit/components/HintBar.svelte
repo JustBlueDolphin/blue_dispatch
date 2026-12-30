@@ -9,10 +9,11 @@
 </script>
 
 {#snippet hint(h)}
-    <button class={['hint', { clickable: !!h.onclick }]} onclick={h.onclick}>
-        <Key>{h.key}</Key>
-        <span>{h.label}</span>
-    </button>
+    {#if h.onclick}
+        <button class="hint clickable" onclick={h.onclick}><Key>{h.key}</Key>{h.label}</button>
+    {:else}
+        <span class="hint"><Key>{h.key}</Key>{h.label}</span>
+    {/if}
 {/snippet}
 
 <div class="bar">
@@ -40,7 +41,7 @@
         display: flex;
         align-items: center;
         gap: 7px;
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 500;
         color: var(--text-muted);
         cursor: default;

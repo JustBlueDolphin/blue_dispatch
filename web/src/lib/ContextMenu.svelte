@@ -96,7 +96,7 @@
         <div class="ctx-items">
             {#each menu.items as item, i (i)}
                 {#if item.divider}
-                    <div class="ctx-sep" role="separator"></div>
+                    <div class="ctx-sep" role="separator" aria-label={item.label}>{item.label || ''}</div>
                 {:else}
                     <button
                         class={['ctx-item', { danger: item.danger, active: item.active }]}
@@ -131,6 +131,7 @@
         box-shadow: 0 12px 30px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--border-strong);
         overflow-x: hidden;
         overflow-y: auto;
+        scroll-padding-top: 60px;
         overscroll-behavior: contain;
         color: var(--text);
         animation: ctx-in 90ms var(--ease);
@@ -141,10 +142,13 @@
     }
 
     .ctx-head {
+        position: sticky;
+        top: 0;
+        z-index: 1;
         display: flex;
         flex-direction: column;
         gap: 1px;
-        padding: 7px 10px;
+        padding: 8px 12px;
         background: var(--rail);
         border-bottom: 1px solid var(--line);
     }
@@ -154,7 +158,7 @@
         color: var(--text);
     }
     .ctx-sub {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--text-dim);
     }
 
@@ -171,6 +175,15 @@
         background: var(--line);
     }
 
+    .ctx-sep:not(:empty) {
+        height: auto;
+        padding-top: 8px;
+        border-top: 1px solid var(--line);
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 12px;
+    }
+
     .ctx-item {
         display: flex;
         align-items: center;
@@ -179,7 +192,7 @@
         padding: 6px 8px;
         border-radius: var(--radius-sm);
         text-align: left;
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: 600;
         color: var(--text);
     }
@@ -216,7 +229,7 @@
     }
     .ctx-hint {
         flex: none;
-        font: 600 10.5px/1 var(--font-mono);
+        font: 600 12px/1 var(--font-mono);
         color: var(--text-dim);
     }
     .ctx-item:hover:not(:disabled) .ctx-hint { color: var(--text-muted); }

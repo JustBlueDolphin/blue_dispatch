@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { initial, receive, nearest, watch, finishLog, expireNotifications, popupTargets, draftKey } from '../src/lib/messages.js'
+import { initial, receive, select, nearest, watch, finishLog, expireNotifications, popupTargets, draftKey } from '../src/lib/messages.js'
+import { availableCount, speedLabel, smogLabel } from '../src/lib/format.js'
+import { PALETTES, actionInk } from '../ui/kit/accent.js'
 
 function setup(role = 'dispatch') {
     const b = initial()
@@ -238,6 +240,118 @@ test('caller messages normalise Lua lists and read markers belong to one call an
     assert.deepEqual(b.calls, [])
     assert.equal(b.hit, null)
     assert.deepEqual(b.popups, [])
+})
+
+test('reply drafts follow the call and recipient across selection, console and snapshot changes', () => {
+    const { b, send } = setup()
+    const first = { id: 98, callerNumber: '555-0198' }
+    const second = { id: 97, callerNumber: '555-0197' }
+    send('calls', [first, second])
+    select(b, first.id)
+    b.replyDrafts[first.id] = { recipient: first.callerNumber, text: 'Keep the gate open' }
+    select(b, second.id)
+    b.replyDrafts[second.id] = { recipient: second.callerNumber, text: 'Use the bridge' }
+    send('console', { shown: true })
+    send('call', { ...first, revision: 8 })
+    send('calls', [second, first])
+    select(b, first.id)
+    assert.equal(b.replyDrafts[first.id].text, 'Keep the gate open')
+    assert.equal(b.replyDrafts[second.id].text, 'Use the bridge')
+    send('call', { ...second, status: 'closed' })
+    assert.equal(b.replyDrafts[second.id], undefined)
+    assert.equal(b.replyDrafts[first.id].text, 'Keep the gate open')
+    send('calls', [])
+    assert.deepEqual(b.replyDrafts, {})
+})
+
+test('a changed or withheld caller retires the draft on single and full updates', () => {
+    for (const action of ['call', 'calls']) {
+        for (const update of [{ callerNumber: '555-0199' }, { anonymous: true }, { callerNumber: null }]) {
+            const { b, send } = setup()
+            const call = { id: 9, callerNumber: '555-0198' }
+            send('call', call)
+            b.replyDrafts[9] = { recipient: call.callerNumber, text: 'Private reply' }
+            const changed = { ...call, ...update }
+            send(action, action === 'call' ? changed : [changed])
+            assert.deepEqual(b.replyDrafts, {})
+        }
+    }
+})
+
+test('a new character, service or logout clears drafts and notification history', () => {
+    for (const [action, data] of [
+        ['me', { citizenid: 'other', service: 'dispatch' }],
+        ['init', { me: { citizenid: 'me', service: 'ems' } }],
+        ['logout'],
+    ]) {
+        const { b, send } = setup()
+        send('call', { id: 9, callerNumber: '555-0198' })
+        b.replyDrafts[9] = { recipient: '555-0198', text: 'Private reply' }
+        send('broadcast', { from: 'Control', text: 'Shift briefing' })
+        b.viewNotices = true
+        send(action, data)
+        assert.deepEqual(b.replyDrafts, {})
+        assert.deepEqual(b.notices, [])
+        assert.equal(b.viewNotices, false)
+    }
+})
+
+test('notification history preserves 50 original messages without reviving expired GPS or hold targets', () => {
+    const { b, send } = setup('police')
+    for (let i = 1; i <= 50; i++) send('broadcast', { from: 'Control', text: 'Update ' + i })
+    send('popup', { id: 42, title: 'Panic', reason: 'panic', hold: 'attach', description: 'East gate' })
+    send('hit', { plate: 'TEST', hitId: 7, text: 'Confirm plate' })
+    const text = 'Bridge closed. '.repeat(15) + 'Use the west entrance.'
+    send('broadcast', { from: 'Control', text })
+    b.viewNotices = true
+    assert.equal(popupTargets(b).gps.id, 42)
+    assert.equal(popupTargets(b).hold.hitId, 7)
+    send('call', { id: 42, title: 'Updated', description: 'North gate' })
+    expireNotifications(b, Infinity)
+    assert.deepEqual(popupTargets(b), { gps: null, hold: null })
+    assert.equal(b.notices.length, 50)
+    assert.equal(b.notices.at(-1).body, 'Update 4')
+    assert.deepEqual(b.notices.slice(0, 3).map(n => n.body), [text, 'Confirm plate', 'East gate'])
+    for (const notice of b.notices) assert.deepEqual(Object.keys(notice).sort(), ['at', 'body', 'title'])
+})
+
+test('roster availability excludes dispatchers, assigned and unavailable responders', () => {
+    const { b, send } = setup()
+    send('units', { list: [
+        { citizenid: 'me', service: 'dispatch', status: 'available' },
+        { citizenid: 'A', service: 'police', status: 'available', calls: [42] },
+        { citizenid: 'B', service: 'police', status: 'busy' },
+        { citizenid: 'C', service: 'ems', status: 'enroute' },
+    ] })
+    assert.equal(availableCount(b.units.list), 0)
+    send('units', { list: [...b.units.list, { citizenid: 'D', service: 'ems', status: 'available', calls: {} }] })
+    assert.equal(availableCount(b.units.list), 1)
+    assert.equal(availableCount(b.units.list.filter(u => u.service === 'police')), 0)
+})
+
+test('reader labels distinguish missing readings from zero and keep the speed unit together', () => {
+    assert.equal(speedLabel(0, 'mph'), '0\u00a0mph')
+    assert.equal(speedLabel(52, 'kmh'), '52\u00a0km/h')
+    assert.equal(speedLabel(undefined, 'kmh'), '—')
+    assert.equal(smogLabel({ value: 0, band: 'Low' }), '0 · Low')
+    assert.equal(smogLabel({ value: 78 }), '78')
+    assert.equal(smogLabel({}), '—')
+})
+
+test('filled action text reaches 4.5:1 across every kit swatch and both MDT amber states', () => {
+    function luminance(hex) {
+        const rgb = Buffer.from(hex.slice(1), 'hex')
+        return [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+            const s = rgb[i] / 255
+            return sum + weight * (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
+        }, 0)
+    }
+    for (const bg of [...Object.values(PALETTES).flat(), '#ffbf47', '#ffcb68']) {
+        const fg = actionInk(bg)
+        const [low, high] = [luminance(bg), luminance(fg)].sort((a, b) => a - b)
+        const ratio = (high + 0.05) / (low + 0.05)
+        assert.ok(ratio >= 4.5, fg + ' on ' + bg + ' has contrast ' + ratio)
+    }
 })
 
 test('reader placement ends on loss of focus, visibility, reader, or session', () => {

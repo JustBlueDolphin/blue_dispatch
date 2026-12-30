@@ -5,21 +5,24 @@
     import Units from './Units.svelte'
 
     const me = $derived(board.me)
+    let drawer = $state('')
+    const driving = $derived(!board.console && !board.focus)
+    const condensed = $derived(!driving && (!!drawer || board.personal))
 </script>
 
 <div class="right-stack">
     {#if me.plate}
-        <PlateScanner />
+        <PlateScanner {condensed} {driving} />
     {/if}
-    <Radio />
-    <Units />
+    <Radio condensed={condensed || driving} />
+    <Units bind:drawer {driving} />
 </div>
 
 <style>
     .right-stack {
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 12px;
         width: 100%;
         height: 100%;
         min-height: 0;

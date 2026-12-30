@@ -25,7 +25,7 @@ export async function request(name, data = {}) {
 
 /** A board callback that shows its error (or `success`). Returns the answer, or null when it failed. */
 const inFlight = new Set()
-export async function act(name, data = {}, success) {
+export async function act(name, data = {}, success, onError) {
     const key = JSON.stringify([name, data])
     if (inFlight.has(key)) return null
     inFlight.add(key)
@@ -33,6 +33,10 @@ export async function act(name, data = {}, success) {
     const slow = setTimeout(() => { dismiss = say('Waiting for dispatch…') }, 1200)
     try {
         const result = await request(name, data)
+        if (!result.ok && onError) {
+            onError(result.error || 'Something went wrong')
+            return null
+        }
         return check(result, success) ? result : null
     } finally {
         clearTimeout(slow)

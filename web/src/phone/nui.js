@@ -10,7 +10,7 @@ const calls = !isBrowser || state === 'empty' ? [] : ['enroute','received','onsc
     created:Math.floor(Date.now()/1000)-90-3600*i, state:status, units:[2,0,1,0,0][i], canCancel:i<2,
 }))
 
-/** A NUI callback of blue_dispatch. Always resolves to { ok, error?, wait? }. */
+/** A NUI callback of blue_dispatch. Always resolves to { ok, id?, error?, wait? }. */
 export async function post(name, data = {}) {
     if (isBrowser) {
         await new Promise((resolve) => setTimeout(resolve, 150))
@@ -23,7 +23,11 @@ export async function post(name, data = {}) {
             const call = calls.find(c=>c.id===data.id)
             if (call) Object.assign(call,{state:'closed',units:0,canCancel:false})
         }
-        if (name==='emergency' && !data.message.includes('spam')) calls.unshift({id:849+calls.length,title:data.message,state:'received',created:Date.now()/1000,units:0,canCancel:true})
+        if (name==='emergency' && !data.message.includes('spam')) {
+            const id = 849 + calls.length
+            calls.unshift({id,title:data.message,state:'received',created:Date.now()/1000,units:0,canCancel:true})
+            return { ok: true, id }
+        }
         return data.message?.includes('spam') ? { ok: false, error: 'Wait before calling again', wait: 42 } : { ok: true }
     }
     // getConfig gives up after 8 s. The 911 call itself waits for Lua's answer (which always comes): aborting it

@@ -2,13 +2,15 @@
 
 **Made with AI** for JustBlueDolphin's Blue-Box resource suite. Upstream FiveM, Qbox, ox_lib, oxmysql, radio, font and map contributors retain their own credits.
 
-A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and Dispatchers on Qbox. Built with the same flat navy visual style as [`blue_mdt`](https://github.com/JustBlueDolphin/blue_mdt).
+A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and Dispatchers on Qbox. The default charcoal surfaces and amber controls follow [`blue_mdt`](https://github.com/JustBlueDolphin/blue_mdt).
 
 [Download blue_dispatch.zip](https://github.com/JustBlueDolphin/blue_dispatch/releases/latest/download/blue_dispatch.zip) · [Installation](#installation) · [Controls & commands](#controls--commands) · [NUI & Server Contract](docs/CONTRACT.md)
 
 ## Preview
 
-### Video Showcase (1080p @ 30fps)
+### Earlier walkthrough · v2.0.0
+
+This recording shows the earlier navy interface. The screenshots below show the current layout.
 
 ![blue_dispatch walkthrough showing the 4-panel HUD, inline call dropdowns, right-click context menus, patrol unit groups, radio tuning, and the CAD console](docs/images/demo.webp)
 
@@ -16,7 +18,7 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 ### Screenshots
 
-**4-Panel Field HUD (`F9` / `F10`)** — Active calls feed, front/rear Plate Scanner, Radio Channels, and Available Units with Patrol Unit Groups:
+**4-Panel Field HUD (`F9` / `F10`)** — Active calls feed, front and rear plate reads, radio channels and the on-duty roster.
 
 ![4-panel MDT-styled field HUD](docs/images/field-hud.png)
 
@@ -30,12 +32,12 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 ## Highlights
 
-- **4-panel field HUD (`F9` / `F10`)**:
-  - **Dispatch Calls (left):** Live calls feed with vertical status rails (`CODE 4`, `10-77`, `CODE 3`, `CODE 2`, `P1`), attached unit chips, vehicle info, `Close to me` proximity sort, `New` / `No Response` / `Collapsed` filters, and inline call dropdowns that keep the rest of the feed scrollable.
-  - **Plate Scanner (top-right):** Front/rear ALPR readout with San Andreas plate visual, speed & smog rating, flagged alerts, `Run Plate` lookup, and scan log. Shows as a compact floating reader when driving with the board closed.
-  - **Radio Channels (middle-right):** Active radio channels, linked active call badges, unit counts, and 1-click Radio 1 / Radio 2 tuning.
-  - **Available Units (bottom-right):** Job filter, service counts, quick `10-8` / `10-76` / `10-97` / `10-6` / `10-7` status toggles, and **Patrol Unit Groups** (ride-along partners).
-- **Patrol groups** let up to four officers or medics of the same service ride together. Right-click a partner under **Available Units** and choose **Join unit**. You join their current calls if eligible. Any member can attach or detach the crew. Dispatchers and supervisors can also change one officer's assignment. A full call rejects the whole group, and a medic must finish an active handover before the crew can detach.
+- **Field HUD** — Use F9 to show the board and F10 to control it.
+  - **Calls** show priority, response and backup separately. Choose **All** or **Unassigned**, then toggle **Compact** independently. Use **Nearest first** to sort by distance. Expand a call for its full report and vehicle information.
+  - **Plate reader** shows front and rear reads, speed, smog and flags. Use **Run plate** for a manual lookup. The scan log lists all retained reads, up to 20.
+  - **Radio channels** show linked calls and unit counts. Choose a channel to tune radio 1 or radio 2.
+  - **Units on duty** lists crews, active channels, assignments and status codes. The available count excludes assigned, busy and dispatch units.
+- **Patrol groups** let up to four officers or medics of the same service ride together. Right-click a partner under **Units on duty** and choose the **Join** action for their callsign. You join their current calls if eligible. Any member can attach or detach the crew. Dispatchers and supervisors can also change one officer's assignment. A full call rejects the whole group, and a medic must finish an active handover before the crew can detach.
 - **Right-click context menus:** Right-click call cards, units, radio channels, the plate scanner, or panel headers for fast actions (Attach/Detach, GPS, Backup, MDT Report, Edit, Share, Merge, Close, Join Unit, Join Radio, Panic, Broadcast, Wanted/BOLOs, Hospital Beds, Alert Preferences).
 - **Full CAD Console (`/cad`):** Live pan/zoom Los Santos map with unit & call markers, drag-and-drop unit assignment, call history search, Wanted/BOLO board, and shift statistics.
 - **911 / 311 & Phone App:** Citizens can use `/911`, `/311`, or the built-in Emergency app (auto-registered when `qbx_phone` is running) with optional anonymous reporting, live call progress, and follow-up messages.
@@ -43,10 +45,16 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 ## Using the board
 
-- Expand an incident to read the complete report and the latest 12 caller updates. An unread count marks new information. Older messages stay in the archived call log.
+- Open the **Unit actions** menu and choose **Alert preferences**. **MDT charcoal** is the default. Choose **Server colours** for the navy theme with the configured accent. This local preference also applies to the Emergency phone app. It is independent of your MDT settings.
+- **HUD scale** adjusts automatically by default. A chosen size is limited to fit the screen. When driving, both panels reserve space for the minimap and instruments.
+- Choose **Notification history** from the Dispatch menu to read the last 50 notifications for this shift. The live strip above the CAD map keeps the current GPS and plate shortcuts visible.
+- In CAD, **Filter list** narrows the queue. The map retains all calls. Select a numbered group to choose an individual call or unit. Assign directly to a single pin or a queue row.
+- Text drafts stay with the call and caller during the current session. Return to that call to resume or discard the draft. Changing character, losing the call or a change of caller clears it.
+
+- Expand an incident to read the complete report and the latest 12 caller updates. Select the unread count to jump to the first unseen update. Older messages stay in the archived call log.
 - **10-97** means on scene. **Code 4** means someone explicitly signalled enough units. For map or waypoint pins without a known height, aircraft and known private interiors, mark arrival manually. Automatic arrival requires a slow ground approach within 60 m horizontally and 8 m vertically.
 - Use the backup picker if you have several incidents. Clearing standalone backup or panic closes that request. Clearing backup on an ordinary incident restores its underlying priority. A fresh emergency can escalate it again.
-- The medic carrying the patient selects **Announce patient**, then **Complete handover** or **Cancel transport** on that incident. An active handover keeps the patient on Incoming across other assignments. Police see the destination on shared calls. The condition and handover note stay with EMS, hospital and dispatch.
+- The medic carrying the patient selects **Announce patient**. Use **Review changes** if another update arrives, then select **Complete handover** or **Cancel transport** on that incident. An active handover keeps the patient on Incoming across other assignments. Police see the destination on shared calls. The condition and handover note stay with EMS, hospital and dispatch.
 - Plate lookups stay on screen until **Return to live**. Use alert preferences to position the floating reader. Cached wanted records are marked during an outage. A missing stolen status means the status is unknown.
 
 ## Installation

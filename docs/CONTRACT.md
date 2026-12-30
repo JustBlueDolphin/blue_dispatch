@@ -2,7 +2,7 @@
 
 **Made with AI** for Blue-Box dispatch. FiveM, Qbox and the other integrations retain their original credits.
 
-NUI messages use `{ action, data }`. Callbacks use `fetchNui(name, data)`. Every callback replies with `{ ok: true, ... }` or `{ ok: false, error }` except `getConfig`. Empty Lua tables may arrive as arrays or objects. Times are server Unix seconds unless specified. The client resolves streets and areas and stores preferences via resource KVP.
+NUI messages use `{ action, data }`. Callbacks use `fetchNui(name, data)`. Every callback replies with `{ ok: true, ... }` or `{ ok: false, error }` except `getConfig`. Empty Lua tables may arrive as arrays or objects. Times are server Unix seconds unless specified. The client resolves streets and areas and stores operational preferences via resource KVP. The board and phone store display choices separately under `blue_dispatch.display` in local storage.
 
 ## Data Shapes
 
@@ -82,7 +82,8 @@ Settings  { revision, needsRepair?, dispatcherJobs: string[], producers: { [reso
 | `note` / `callLog` / `history` / `callInfo` / `stats` | Call notes, archive & shift statistics | — |
 | `backup` | `{ id?, level, revision? }` | Returns `{ ok, id, level }`. Ambiguous calls require an ID. Clear prefers the requester's own distress call. |
 | `transport` | `{ id?, revision?, hospital, condition, note? }` | Announce or update one patient. Only the transporting medic may send `{ id, revision, complete: true }` or `{ id, revision, cancel: true }`. |
-| `panic` / `reply` / `broadcast` | Field alarm, 911 reply and broadcast | — |
+| `panic` / `broadcast` | Field alarm and broadcast | — |
+| `reply` | `{ id, message, recipient? }` | Texts the current caller. CAD sends the original phone number as `recipient` and the server rejects the reply if the caller number changed. Older clients can omit this check. |
 | `status` | `{ value }` | Updates own unit status |
 | `plate` / `hitCall` | `{ plate? }` / `{ plate }` | Runs manual/ahead plate lookup or creates call from ALPR hit |
 | `joinRadio` | `{ channel, slot: 1 \| 2 }` | Tunes via `mm_radio` (dual-slot) or `pma-voice` (slot 1) |
@@ -107,8 +108,13 @@ Call mutations wait up to two seconds for the queued SQL transaction. A response
 
 ## Citizen Phone App (`qbx_phone` iframe)
 
-Posts to `https://blue_dispatch/<callback>`:
-- `emergency`: `{ service: 'police'|'ems'|'both', emergency, message, anonymous? }`
-- `emergencyStatus`: `{}` -> own latest 5 emergency calls & status
-- `emergencyUpdate`: `{ id, message }` -> appends caller update
-- `emergencyCancel` records a cancellation request. Automatic closure is allowed only before arrival and without an active or completed transport.
+The phone posts to `https://blue_dispatch/<callback>`.
+
+| Callback | Input | Effect / Reply |
+| --- | --- | --- |
+| `emergency` | `{ service: 'police'\|'ems'\|'both', emergency, message, anonymous? }` | Returns `{ ok: true, id }` after confirmation. The numeric ID links the receipt to its exact call. With an older response lacking an ID, open the recent list without selecting a row. A cooldown rejection includes `wait` in seconds. |
+| `emergencyStatus` | `{}` | Returns `{ ok: true, calls }` with up to five of the caller's latest 911 and 311 reports. Each row has `{ id, title, created, state, units, canCancel }`. States are `received`, `enroute`, `onscene` and `closed`. |
+| `emergencyUpdate` | `{ id, message }` | Appends a caller update to an open call. |
+| `emergencyCancel` | `{ id, ifEligible? }` | The phone sends `ifEligible: true`. The server rechecks eligibility before recording a cancellation and returns an error if it changed. |
+
+The phone dismisses an open confirmation when `canCancel` becomes false. Only calls without any arrival or active or completed transport can close automatically. For compatibility, a cancellation request without `ifEligible` still records a caller message on an ineligible open call and leaves it open.

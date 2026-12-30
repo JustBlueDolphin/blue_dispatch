@@ -23,7 +23,7 @@ export function initial() {
         prefs: { muted: false, reader: true, route: true, volume: 65, readerLimit: 0 },
         calls: [], units: { counts: {}, list: [] }, positions: {}, radio: [], beds: null, bedDrafts: {},
         reader: null, positionReader: false, reads: [], wanted: [], hits: [], popups: [], hit: null, broadcast: null,
-        seenCallerUpdates: {},
+        seenCallerUpdates: {}, replyDrafts: {}, notices: [], viewNotices: false,
         selected: null, unit: null, creating: false, form: null, point: null, edit: null, moving: false, personal: false,
         logId: null, log: [], logToken: 0, logBusy: false, logError: '', session: 0,
     }
@@ -91,6 +91,7 @@ export function nearest(b, call) {
 
 function forget(b, id) {
     delete b.seenCallerUpdates[id]
+    delete b.replyDrafts[id]
     if (b.selected === id) select(b)
     if (b.logId === id) watch(b, null)
     b.popups = b.popups.filter(p => p.id !== id)
@@ -119,6 +120,12 @@ export function expireNotifications(b, now) {
     b.popups = b.popups.filter(p => p.expires > now)
     if (b.hit?.expires <= now) b.hit = null
     if (b.broadcast?.expires <= now) b.broadcast = null
+}
+
+// Store display-only notices for this shift. Never replay a stale action from the archive.
+function remember(b, title, body) {
+    const at = Date.now() / 1000 + b.skew
+    b.notices = [{ at, title, body }, ...b.notices].slice(0, 50)
 }
 
 function reset(b) {
@@ -180,6 +187,9 @@ export function receive(b, action, payload) {
             const calls = new Map(b.calls.map(c => [c.id, c]))
             if (b.selected != null && !calls.has(b.selected)) forget(b, b.selected)
             for (const id of Object.keys(b.seenCallerUpdates)) if (!calls.has(+id)) delete b.seenCallerUpdates[id]
+            for (const [id, draft] of Object.entries(b.replyDrafts)) {
+                if (draft.recipient !== calls.get(+id)?.callerNumber) delete b.replyDrafts[id]
+            }
             b.popups = b.popups.map(p => refreshPopup(p, calls.get(p.id))).filter(Boolean)
             break
         }
@@ -191,6 +201,7 @@ export function receive(b, action, payload) {
                 forget(b, data.id)
             } else {
                 const call = normCall(data)
+                if (b.replyDrafts[call.id]?.recipient !== call.callerNumber) delete b.replyDrafts[call.id]
                 if (i < 0) b.calls.push(call)
                 else b.calls[i] = call
                 if (b.popups.some(p => p.id === call.id)) {
@@ -212,6 +223,8 @@ export function receive(b, action, payload) {
             if (b.me && visible(b, data)) {
                 const popup = { ...normCall(data), expires: Date.now() + (+data.seconds || 8) * 1000 }
                 if (!relevant(popup, popup.reason)) break
+                remember(b, '#' + popup.id + ' · ' + (popup.title || popup.code || 'Call'),
+                    [popup.street, popup.area, popup.description, popup.handover?.note].filter(Boolean).join(' · '))
                 b.hit = null
                 b.popups = [popup, ...b.popups.filter(p => p.id !== popup.id)].slice(0, 3)
             }
@@ -222,6 +235,7 @@ export function receive(b, action, payload) {
             break
         case 'hit':
             if (b.me && b.prefs.reader && data.plate) {
+                remember(b, 'Plate alert · ' + data.plate, [data.street, data.text].filter(Boolean).join(' · '))
                 b.hits = [data, ...b.hits].slice(0, 10)
                 b.hit = { ...data, expires: Date.now() + 8000 }
             }
@@ -229,7 +243,12 @@ export function receive(b, action, payload) {
         case 'hitClear':
             if (b.hit?.hitId === data.hitId) b.hit = null
             break
-        case 'broadcast': if (b.me) b.broadcast = { ...data, expires: Date.now() + 10000 }; break
+        case 'broadcast':
+            if (b.me) {
+                remember(b, 'Broadcast · ' + data.from, data.text)
+                b.broadcast = { ...data, expires: Date.now() + 10000 }
+            }
+            break
         case 'log': if (b.logId != null && b.logId === data.id && data.entry) b.log.push(data.entry); break
     }
 }

@@ -216,6 +216,7 @@ action('reply', 3, 10, function(v, data)
     local call = visibleCall(v, data.id)
     if not call then return fail('That call is gone') end
     if not call.callerNumber then return fail('The caller has no phone number') end
+    if data.recipient and data.recipient ~= call.callerNumber then return fail('The caller changed. Check the number before sending.') end
     local message = policy.text(data.message, 200)
     if not message then return fail('Type a message') end
     local ok, err = sources.reply(call.callerNumber, message)
@@ -370,8 +371,8 @@ end, true)
 
 action('emergency', 3, 10, function(src, data)
     if type(data.emergency) ~= 'boolean' then return fail('Choose emergency or non-emergency') end
-    local ok, err = sources.emergency(src, data.service, data.emergency, data.message, data.anonymous == true)
-    if ok then return OK end
+    local ok, err, id = sources.emergency(src, data.service, data.emergency, data.message, data.anonymous == true)
+    if ok then return { ok = true, id = id } end
     if type(err) == 'number' then return { ok = false, error = ('Wait %d seconds before calling again.'):format(err), wait = err } end
     return fail(err)
 end, true)
@@ -385,6 +386,10 @@ local function callerAction(src, data, cancel)
     local player, call = viewers.player(src), calls.get(data.id)
     if not player or not call or call.caller ~= player.citizenid or call.origin ~= '911' and call.origin ~= '311' then
         return fail('No such call')
+    end
+    -- The phone confirms a conditional cancellation. Older integrations may still send a request for review.
+    if cancel and data.ifEligible == true and not calls.canCancel(call) then
+        return fail('You can no longer cancel this call. Send an update instead.')
     end
     local message = cancel and 'Caller requested cancellation' or policy.text(data.message, 300)
     if not message then return fail('Type a message') end

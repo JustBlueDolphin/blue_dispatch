@@ -11,6 +11,10 @@ export function ago(seconds, now) {
 
 export const SERVICE_LABEL = { police: 'Police', ems: 'EMS', dispatch: 'Dispatch', hospital: 'Hospital' }
 
+export const availableCount = units => units.filter(u => u.status === 'available' && u.service !== 'dispatch' && !u.calls.length).length
+export const speedLabel = (value, unit) => Number.isFinite(value) ? `${value}\u00a0${unit === 'kmh' ? 'km/h' : 'mph'}` : '—'
+export const smogLabel = smog => smog?.value != null ? [smog.value, smog.band].filter(v => v != null).join(' · ') : '—'
+
 /** The icon family a call is drawn with. */
 export function family(call) {
     const code = String(call.code ?? '').toLowerCase()

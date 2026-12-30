@@ -1,8 +1,8 @@
 <script>
-    let { checked = false, onchange } = $props()
+    let { checked = false, onchange, label } = $props()
 </script>
 
-<button class={['toggle', { on: checked }]} onclick={() => onchange?.(!checked)} role="switch" aria-checked={checked} aria-label="Toggle">
+<button class={['toggle', { on: checked }]} onclick={() => onchange?.(!checked)} role="switch" aria-checked={checked} aria-label={label} type="button">
     <span></span>
 </button>
 
@@ -19,7 +19,7 @@
     }
 
     .toggle:focus-visible {
-        outline: 2px solid var(--accent);
+        outline: 2px solid var(--accent-light);
         outline-offset: 2px;
     }
 
@@ -41,7 +41,7 @@
     }
 
     .toggle.on span {
-        background: #ffffff;
+        background: var(--action-ink);
         transform: translateX(18px);
     }
 </style>

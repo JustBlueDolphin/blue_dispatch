@@ -5,14 +5,16 @@
     import { request, act } from '../lib/nui.js'
     import { dateTime, duration, services, SERVICE_LABEL, time, locationLabel } from '../lib/format.js'
     import Timeline from './Timeline.svelte'
+    import LoadError from './LoadError.svelte'
     import Icon from '../lib/Icon.svelte'
 
     let text=$state(''), service=$state(''), code=$state(''), days=$state(7), mine=$state(false)
     let rows=$state([]), page=$state(1), more=$state(false), loading=$state(false), error=$state('')
     let call=$state(null), entries=$state([]), reading=$state(false), detailError=$state(''), reopening=$state(false)
-    let seq=0
+    let seq=0, requestedPage=1
     async function search(to=1) {
         const n=++seq
+        requestedPage=to
         loading=true
         call=null
         reading=false
@@ -57,14 +59,14 @@
 
 <div class="history">
     <div class="top">
-        <h2 class="title">Closed calls</h2>
+        <h2 class="title">Call history</h2>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div role="search" class="filters" onkeydown={e=>{if(e.key==='Enter' && e.target.tagName==='INPUT') search()}}>
             <Input label="Search history" placeholder="Call number, title, vehicle or result" bind:value={text}/>
             <label><span>Service</span><select bind:value={service}><option value="">All services</option>{#each services as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
             <label><span>Code</span><select bind:value={code}><option value="">All codes</option>{#each Object.keys(board.codes) as c}<option value={c}>{c}</option>{/each}</select></label>
             <label><span>Closed within</span><select bind:value={days}>{#each [1,7,30,90,0] as n}<option value={n}>{n?n+(n===1?' day':' days'):'All time'}</option>{/each}</select></label>
-            <div class="line"><Toggle checked={mine} onchange={v=>mine=v}/>Mine</div>
+            <div class="line"><Toggle label="My closed calls" checked={mine} onchange={v=>mine=v}/>Mine</div>
             <Button disabled={loading} onclick={()=>search()}>Search</Button>
         </div>
     </div>
@@ -72,7 +74,7 @@
         <div class="stack flex-1">
             <div class="scroll">
                 {#if loading}<p class="empty" role="status">Searching closed calls…</p>
-                {:else if error}<p class="error">{error} <button class="inline-action" onclick={()=>search()}>Try again</button></p>
+                {:else if error}<LoadError message={error} retry={()=>search(requestedPage)}/>
                 {:else}
                     <table class="data">
                         <thead><tr><th>Call</th><th>Incident</th><th>Service</th><th>Result</th><th>Response</th><th>Closed</th></tr></thead>
@@ -102,7 +104,7 @@
                     <div class="spread"><b>Call #{call.id}</b><button class="tool" aria-label="Close record" onclick={()=>{seq++;call=null}}><Icon name="x" size={18}/></button></div>
                     <h3 class="title">{call.title}</h3>
                     {#if reading}<p class="amber">Loading timeline…</p>
-                    {:else if detailError}<p class="error">{detailError}</p>
+                    {:else if detailError}<LoadError message={detailError} retry={()=>open(call)}/>
                     {:else}
                         <p>{call.description || locationLabel(call)}</p>
                         <div class="sheet">
@@ -123,10 +125,12 @@
     </div>
 </div>
 <style>
-    .history { display:flex; flex-direction:column; flex:1; min-height:0; background:var(--dark-8); padding:22px 26px; gap:20px; }
-    .filters { display:grid; grid-template-columns:minmax(240px,460px) 170px 130px 145px auto auto; gap:14px; align-items:end; justify-content:start; margin-top:15px; }
+    .history { display:flex; flex-direction:column; flex:1; min-height:0; background:var(--page); padding:24px; gap:16px; }
+    h2.title { font-size:22px; }
+    .filters { display:grid; grid-template-columns:minmax(200px,460px) 160px 120px 132px auto auto; gap:12px; align-items:end; justify-content:start; margin-top:16px; }
     .filters > label { display:grid; gap:6px; }
     .filters > label > span { color:var(--text-muted); font-size:12px; font-weight:600; }
     .filters select,.filters > div { height:38px; }
     .data td:nth-child(2) { width:36%; }
+    .history .scroll { overflow-x:auto; }
 </style>

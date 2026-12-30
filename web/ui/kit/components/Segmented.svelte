@@ -2,18 +2,18 @@
     import Key from './Key.svelte'
     import { cycleKeys } from '../keys.js'
 
-    let { options, value = $bindable(), prevKey = null, nextKey = null } = $props()
+    let { options, label, value = $bindable(), prevKey = null, nextKey = null } = $props()
 
     const onkeydown = (event) => cycleKeys(event, { options, value, prevKey, nextKey, set: (v) => (value = v) })
 </script>
 
 <svelte:window {onkeydown} />
 
-<div class="segmented">
+<div class="segmented" role="group" aria-label={label}>
     {#if prevKey}<Key>{prevKey}</Key>{/if}
     <div class="list" style="--count: {options.length}">
         {#each options as option (option.value)}
-            <button class={{ active: option.value === value }} onclick={() => (value = option.value)}>{option.label}</button>
+            <button type="button" aria-pressed={option.value === value} class={{ active: option.value === value }} onclick={() => (value = option.value)}>{option.label}</button>
         {/each}
     </div>
     {#if nextKey}<Key>{nextKey}</Key>{/if}
@@ -33,14 +33,14 @@
         gap: 4px;
         padding: 3px;
         border-radius: var(--radius-sm);
-        background: rgba(0, 0, 0, 0.24);
+        background: var(--well);
         box-shadow: var(--inset);
     }
 
     button {
         height: 30px;
-        border-radius: 6px;
-        font-size: 12.5px;
+        border-radius: var(--radius-sm);
+        font-size: 13px;
         font-weight: 600;
         color: var(--text-muted);
         transition: background 140ms var(--ease), color 140ms var(--ease);

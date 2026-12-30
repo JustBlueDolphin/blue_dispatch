@@ -62,7 +62,7 @@
         bind:value={() => draft?.text ?? bed.note ?? '', edit}
         hint={draft?.saving ? 'Saving' : draft && !draft.saved ? 'Not saved yet' : null}
     />
-    {#if draft?.error}<p class="text-xs text-danger">{draft.error}. Your note is kept, press Enter to try again.</p>{/if}
+    {#if draft?.error}<p class="error" role="alert">{draft.error}. Your note is kept. Press Enter to try again.</p>{/if}
 </div>
 
 <style>

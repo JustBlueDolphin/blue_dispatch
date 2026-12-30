@@ -363,7 +363,7 @@ AddStateBagChangeHandler('prisonAlarms', 'global', function(_, _, value)
 end)
 
 ---A citizen's 911 / 311 call. `service`: 'police', 'ems' or 'both'.
----@return boolean ok, string|integer? errOrWait
+---@return boolean ok, string|integer? errOrWait, integer? callId
 function sources.emergency(src, service, emergency, message, anonymous)
     if service ~= 'police' and service ~= 'ems' and service ~= 'both' then return false, 'Pick police, EMS or both' end
     message = policy.text(message, 300)
@@ -400,7 +400,7 @@ function sources.emergency(src, service, emergency, message, anonymous)
         buckets[bucketKey] = bucket
         return false, 'Try again in a moment'
     end
-    return true
+    return true, nil, call.id
 end
 
 AddEventHandler('playerDropped', function()

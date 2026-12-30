@@ -64,6 +64,23 @@
     let touched = $state({})
     let tried = $state(false)
     let saving = $state(false)
+    let saveError = $state('')
+    let removed = $state.raw([])
+    const lastRemoval = $derived(removed.at(-1))
+
+    // Undo restores the row itself, including edits made before removal. Keep
+    // other pending edits intact and never carry undo past a saved revision.
+    function removeRow(rows, index, label) {
+        const [value] = rows.splice(index, 1)
+        removed = [...removed, { rows, index, value, label, tab }]
+    }
+    function undoRemove() {
+        if (!lastRemoval || saving || locating) return
+        const { rows, index, value, tab: target } = lastRemoval
+        if (rows !== jobs || !jobs.includes(value)) rows.splice(index, 0, value)
+        tab = target
+        removed = removed.slice(0, -1)
+    }
 
     const int = (v, min, max) => /^\d+$/.test(String(v).trim()) && +v >= min && +v <= max
     const jobError = $derived(job.trim() && !/^[a-z0-9_]{1,50}$/.test(job.trim()) ? 'Job names are lower case letters, numbers and _' : jobs.includes(job.trim()) ? 'Already in the list' : null)
@@ -125,6 +142,8 @@
         unitsOnMap = latest.unitsOnMap
         popups = latest.popups
         conflict = null
+        saveError = ''
+        removed = []
         tried = false
         touched = {}
     }
@@ -147,6 +166,7 @@
             alerts: Object.fromEntries(Object.entries(alerts).map(([k,a])=>[k,{on:!!a.on,cooldown:+a.cooldown}])),
         }
         saving = true
+        saveError = ''
         const session = board.admin
         const result = await request('adminSave', settings)
         saving = false
@@ -156,7 +176,12 @@
             conflict = { latest, fields: changedFields(latest) }
             return
         }
+        if (!result.ok) {
+            saveError = result.error || 'Settings could not be saved. Review your edits and try again.'
+            return
+        }
         if (check(result, 'Dispatch settings saved')) {
+            removed = []
             revision = result.revision ?? revision
             repair = needsRepair = false
             baseline = $state.snapshot({ ...settings, revision, needsRepair, repair })
@@ -168,6 +193,7 @@
 {#snippet footer()}
     <div class="flex w-full items-center gap-2">
         <div class="flex-1"><HintBar hints={[{ key: 'Esc', label: 'Close', onclick: close }]} /></div>
+        {#if saveError}<p role="alert" class="error">{saveError}</p>{/if}
         {#if tried && invalidTab}<span class="error">Check {invalidTab}{job.trim() && invalidTab==='Access'?' · add or clear the job':''}</span>{/if}
         <Button disabled={saving || locating || !!conflict || (needsRepair && !repair)} onclick={save}>{saving ? 'Saving' : 'Save settings'}</Button>
     </div>
@@ -184,22 +210,28 @@
         <section class="sheet stack text-sm" role="alert">
             <b>Dispatch could not read the saved settings.</b>
             <p>Temporary defaults are active. Review dispatcher jobs and alert producers before saving.</p>
-            <label class="line"><input type="checkbox" bind:checked={repair} disabled={saving} />Replace the unreadable settings when I save</label>
+            <label class="repair"><input type="checkbox" bind:checked={repair} disabled={saving} />Replace the unreadable settings when I save</label>
         </section>
     {/if}
-    <Tabs tabs={sections} bind:value={tab} prevKey={null} nextKey={null}/>
+    <Tabs label="Settings sections" tabs={sections} bind:value={tab} prevKey={null} nextKey={null}/>
+    {#if lastRemoval}
+        <div class="undo">
+            <span role="status">Removed {lastRemoval.label}</span>
+            <Button variant="outline" size="sm" disabled={saving || locating || (lastRemoval.rows === zones && zones.length >= 64)} onclick={undoRemove}>Undo</Button>
+        </div>
+    {/if}
     <div class="scroll">
     <fieldset disabled={saving} class="stack text-sm">
         {#if tab==='Access'}
         <section class="flex flex-col gap-2">
             <h2 class="heading">Dispatcher jobs</h2>
             <p class="text-xs text-muted">Players in these jobs see police and EMS calls and can attach any unit.</p>
-            <div class="flex flex-wrap gap-1.5">
-                {#each jobs as name (name)}
-                    <span class="flex items-center gap-1.5 rounded-box bg-surface py-1 pr-1 pl-2.5">
-                        {name}
-                        <button class="remove" aria-label="Remove {name}" onclick={() => jobs.splice(jobs.indexOf(name), 1)}>×</button>
-                    </span>
+            <div class="jobs">
+                {#each jobs as name, i (name)}
+                    <div class="setting-row">
+                        <span>{name}</span>
+                        <button class="remove" aria-label="Remove job {name}" onclick={() => removeRow(jobs, i, 'job ' + name)}>Remove</button>
+                    </div>
                 {:else}
                     <span class="text-muted">No dispatcher jobs</span>
                 {/each}
@@ -218,12 +250,12 @@
             <p class="text-xs text-muted">Resources that call the Alert export, and which service each may alert.</p>
             {#each producers as p, i (i)}
                 <div class="flex flex-col gap-1" onfocusout={() => (touched[`p${i}`] = true)}>
-                    <div class="flex items-end gap-3">
-                        <Input label="Resource" placeholder="resource_name" bind:value={p.resource} class="w-64" />
-                        <span class="flex h-9 items-center gap-2"><Toggle checked={p.police} onchange={(v) => (p.police = v)} /> Police</span>
-                        <span class="flex h-9 items-center gap-2"><Toggle checked={p.ems} onchange={(v) => (p.ems = v)} /> EMS</span>
-                        <span class="flex h-9 items-center gap-2"><Toggle checked={p.hospital} onchange={(v) => (p.hospital = v)} /> Hospital</span>
-                        <button class="remove mb-1.5 ml-auto" aria-label="Remove {p.resource || 'row'}" onclick={() => producers.splice(i, 1)}>×</button>
+                    <div class="setting-row">
+                        <Input label="Resource" placeholder="resource_name" bind:value={p.resource} class="flex-1" />
+                        <span class="line"><Toggle label="Police alerts from {p.resource || 'script ' + (i + 1)}" checked={p.police} onchange={(v) => (p.police = v)} /> Police</span>
+                        <span class="line"><Toggle label="EMS alerts from {p.resource || 'script ' + (i + 1)}" checked={p.ems} onchange={(v) => (p.ems = v)} /> EMS</span>
+                        <span class="line"><Toggle label="Hospital alerts from {p.resource || 'script ' + (i + 1)}" checked={p.hospital} onchange={(v) => (p.hospital = v)} /> Hospital</span>
+                        <button class="remove" aria-label="Remove script {p.resource || i + 1}" onclick={() => removeRow(producers, i, 'script ' + (p.resource || i + 1))}>Remove</button>
                     </div>
                     {#if show(`p${i}`) && errors.producers[i]}<p class="text-xs text-danger">{errors.producers[i]}</p>{/if}
                 </div>
@@ -247,19 +279,19 @@
             <Input label="Supervisor grade" type="number" bind:value={supervisorGrade} hint="0 to 10 · Assign, move, merge and broadcast"/>
             <Input label="Unassigned P1 reminder (seconds)" type="number" bind:value={remindSeconds} hint="0 to 600 · 0 turns reminders off"/>
             <Input label="Smog limit" type="number" bind:value={smogLimit} hint="0 to 1500 · 0 turns off the advisory flag"/>
-            <Row label="Plate reader" description="Allow on-duty police to scan vehicles."><Toggle checked={plateReader} onchange={v=>plateReader=v}/></Row>
+            <Row label="Plate reader" description="Allow on-duty police to scan vehicles."><Toggle label="Plate reader" checked={plateReader} onchange={v=>plateReader=v}/></Row>
         </section>
         {#if !opsValid}<p class="error">Check the number ranges. Use whole numbers only.</p>{/if}
-        <Row label="Automatic arrival" description="Mark units on scene within 60 metres."><Toggle checked={autoOnScene} onchange={v=>autoOnScene=v}/></Row>
-        <Row label="Show units on the game map"><Toggle checked={unitsOnMap} onchange={v=>unitsOnMap=v}/></Row>
-        <Row label="New-call popups" description="Urgent alerts still appear when popups are off."><Toggle checked={popups} onchange={v=>popups=v}/></Row>
+        <Row label="Automatic arrival" description="Mark units on scene within 60 metres."><Toggle label="Automatic arrival" checked={autoOnScene} onchange={v=>autoOnScene=v}/></Row>
+        <Row label="Show units on the game map"><Toggle label="Show units on the game map" checked={unitsOnMap} onchange={v=>unitsOnMap=v}/></Row>
+        <Row label="New-call popups" description="Urgent alerts still appear when popups are off."><Toggle label="New-call popups" checked={popups} onchange={v=>popups=v}/></Row>
         {:else if tab==='Alerts'}
         <h2 class="heading">Witness reports</h2>
         <p class="sub">Set the pause between reports of the same kind. Use 10 to 3600 seconds.</p>
         {#each kinds as k (k.kind)}
             {const a = $derived(alerts[k.kind])}
             <div class="spread sep">
-                <div class="line"><Toggle checked={a.on} onchange={v=>a.on=v}/><b>{k.label}</b></div>
+                <div class="line"><Toggle label={k.label} checked={a.on} onchange={v=>a.on=v}/><b>{k.label}</b></div>
                 {#if !int(a.cooldown,10,3600)}<p class="error">10 to 3600 seconds</p>{/if}
                 <Input class="w-48" type="number" label="Pause (seconds)" bind:value={a.cooldown}/>
             </div>
@@ -271,11 +303,11 @@
         </div>
         <p class="sub">Suppress automatic witness reports inside these areas. Calls from people still go through.</p>
         {#each zones as z,i}
-            <div class="line sep">
+            <div class="setting-row sep">
                 <Input class="flex-1" label="Zone name" placeholder="Shooting range" bind:value={z.label}/>
                 <span class="num muted">{Math.round(z.x)}, {Math.round(z.y)}</span>
                 <Input class="w-40" label="Radius (metres)" type="number" bind:value={z.radius}/>
-                <Button size="sm" variant="danger" onclick={()=>zones.splice(i,1)}>Remove</Button>
+                <button class="remove" aria-label="Remove zone {z.label || i + 1}" onclick={()=>removeRow(zones,i,'zone ' + (z.label || i + 1))}>Remove</button>
             </div>
             {#if badZone(z)}<p class="error">Give the zone a name up to 60 characters and a radius of 10 to 1000 metres.</p>{/if}
         {:else}<p class="empty">No quiet zones. Stand at the centre of a zone to add it.</p>{/each}
@@ -284,10 +316,10 @@
             <h2 class="heading">Radio channel names</h2>
             {#each channels as c, i (i)}
                 <div class="flex flex-col gap-1" onfocusout={() => (touched[`c${i}`] = true)}>
-                    <div class="flex items-end gap-2">
+                    <div class="setting-row">
                         <Input label="Channel" placeholder="1" bind:value={c.channel} class="w-24" />
-                        <Input label="Name" placeholder="Main patrol" bind:value={c.name} class="w-64" />
-                        <button class="remove mb-1.5" aria-label="Remove channel {c.channel}" onclick={() => channels.splice(i, 1)}>×</button>
+                        <Input label="Name" placeholder="Main patrol" bind:value={c.name} class="flex-1" />
+                        <button class="remove" aria-label="Remove channel {c.channel} {c.name || 'row ' + (i + 1)}" onclick={() => removeRow(channels, i, 'channel ' + (c.channel || c.name || i + 1))}>Remove</button>
                     </div>
                     {#if show(`c${i}`) && errors.channels[i]}<p class="text-xs text-danger">{errors.channels[i]}</p>{/if}
                 </div>
@@ -305,24 +337,39 @@
 <style>
     .heading {
         font-family: var(--font-display);
-        font-size: 17px;
+        font-size: 18px;
         font-weight: 700;
-        text-transform: uppercase;
         color: var(--text);
     }
 
+    .setting-row, .undo, .sheet label.repair {
+        display:flex;
+        flex-direction:row;
+        align-items:center;
+        gap:12px;
+    }
+    .setting-row { align-items:flex-end; }
+    .setting-row > span { min-height:36px; display:flex; align-items:center; overflow-wrap:anywhere; }
+    .jobs .setting-row { border-bottom:1px solid var(--line); align-items:center; padding:4px 0; }
+    .jobs .setting-row:hover, .jobs .setting-row:focus-within { background:var(--card-hover); }
+    .undo { padding:8px 12px; background:var(--card); font-size:13px; justify-content:space-between; overflow-wrap:anywhere; }
+    .sheet label.repair { min-height:32px; cursor:pointer; gap:8px; }
+    .repair input { width:16px; height:16px; margin:0; }
     .remove {
-        display: grid;
-        place-items: center;
-        width: 24px;
-        height: 24px;
+        min-width:80px;
+        height:36px;
+        margin-left:auto;
+        flex-shrink:0;
         border-radius: var(--radius-sm);
-        color: var(--text-muted);
-        font-size: 16px;
+        color: var(--tone-red);
+        background:var(--card);
+        box-shadow:var(--inset);
+        font-size:13px;
+        font-weight:600;
     }
 
     .remove:hover {
-        background: var(--surface-hover);
-        color: var(--text);
+        background:var(--red-dark);
+        color:white;
     }
 </style>

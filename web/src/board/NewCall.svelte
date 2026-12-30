@@ -24,7 +24,7 @@
 
 <fieldset class="stack text-sm" disabled={form.pending}>
     <h2 class="title">New call</h2>
-    {#if board.me.service==='dispatch'}<Segmented options={services} bind:value={form.service}/>{/if}
+    {#if board.me.service==='dispatch'}<Segmented label="Service" options={services} bind:value={form.service}/>{/if}
     <label class="stack gap-1"><span class="caption">Code</span>
         <select bind:value={form.code} onchange={pick}><option value="" disabled>Choose a code</option>
             {#each codes as [code,c]}<option value={code}>{code} · {c.label}</option>{/each}
@@ -32,8 +32,8 @@
     </label>
     <Input label="Title" placeholder="What happened" bind:value={form.title}/>
     <label class="stack gap-1"><span class="caption">Description</span><textarea rows="3" maxlength="500" placeholder="Details for responding units" bind:value={form.description}></textarea></label>
-    <span class="caption">Priority</span><Segmented options={priorities} bind:value={form.priority}/>
-    <span class="caption">Place</span><Segmented options={places} bind:value={form.place}/>
+    <span class="caption">Priority</span><Segmented label="Priority" options={priorities} bind:value={form.priority}/>
+    <span class="caption">Place</span><Segmented label="Place" options={places} bind:value={form.place}/>
     {#if form.place === 'map'}
         {#if !board.console}<Button variant="outline" onclick={()=>act('openConsole')}>Choose on live map</Button>
         {:else}<p class="sub">{board.point ? 'Map pin · '+board.point.x+', '+board.point.y : 'Click the map to place the call.'}</p>{/if}

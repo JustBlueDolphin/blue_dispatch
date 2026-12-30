@@ -4,7 +4,7 @@
 
 <label class="field {className}">
     {#if label}<span class="label">{label}</span>{/if}
-    <input {type} {placeholder} bind:value />
+    <input aria-label={label || placeholder || undefined} {type} {placeholder} bind:value />
     {#if hint}<span class="hint">{hint}</span>{/if}
 </label>
 
@@ -22,7 +22,7 @@
     }
 
     .hint {
-        font-size: 11.5px;
+        font-size: 12px;
         color: var(--text-dim);
     }
 
@@ -31,7 +31,7 @@
         padding: 0 12px;
         border: 0;
         border-radius: var(--radius-sm);
-        background: rgba(9, 12, 18, 0.6);
+        background: var(--well);
         color: var(--text);
         box-shadow: inset 0 0 0 1px var(--border-strong);
         outline: none;
@@ -40,8 +40,8 @@
     }
 
     input:focus {
-        background: rgba(9, 12, 18, 0.8);
-        box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-25);
+        background: var(--well);
+        box-shadow: inset 0 0 0 1px var(--accent-light), 0 0 0 2px var(--accent-25);
     }
 
     input::placeholder {

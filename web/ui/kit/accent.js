@@ -22,16 +22,32 @@ function rgba(hex, alpha) {
     return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`
 }
 
-export function applyTheme(color, shade) {
-    const palette = PALETTES[color] ?? PALETTES.blue
-    const index = clamp(Number.isFinite(shade) ? shade : 8)
-    const primary = palette[index]
+let configured = PALETTES.blue
+let selectedShade = 8
+
+export function actionInk(hex) {
+    const channels = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+    return luminance > 0.179 ? '#000000' : '#ffffff'
+}
+
+export function setAppearance(scheme) {
+    document.documentElement.dataset.appearance = scheme
+    const charcoal = scheme !== 'server'
+    const primary = charcoal ? '#ffbf47' : configured[selectedShade]
+    const hover = charcoal ? '#ffcb68' : configured[clamp(selectedShade + 1)]
     const root = document.documentElement.style
     root.setProperty('--accent', primary)
-    root.setProperty('--accent-hover', palette[clamp(index + 1)])
-    root.setProperty('--accent-light', palette[clamp(index - 2)])
-    root.setProperty('--accent-8', rgba(primary, 0.08))
-    root.setProperty('--accent-15', rgba(primary, 0.15))
-    root.setProperty('--accent-25', rgba(primary, 0.25))
-    root.setProperty('--accent-40', rgba(primary, 0.4))
+    root.setProperty('--action-ink', actionInk(primary))
+    root.setProperty('--accent-hover', hover)
+    root.setProperty('--hover-ink', actionInk(hover))
+    root.setProperty('--accent-light', charcoal ? primary : configured[Math.min(3, selectedShade)])
+    for (const alpha of [8, 15, 25, 40]) root.setProperty('--accent-' + alpha, rgba(primary, alpha / 100))
+}
+
+export function applyTheme(color, shade) {
+    configured = Array.isArray(PALETTES[color]) ? PALETTES[color] : PALETTES.blue
+    selectedShade = clamp(Number.isInteger(shade) ? shade : 8)
+    setAppearance(document.documentElement.dataset.appearance)
 }

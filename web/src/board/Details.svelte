@@ -1,5 +1,5 @@
 <script>
-    import { onMount, untrack } from 'svelte'
+    import { onMount, untrack, tick } from 'svelte'
     import { Button, Input, Segmented, isBrowser } from '$kit'
     import { board, choose, assign } from '../lib/store.svelte.js'
     import { callIntent, openMenu } from '../lib/menu.svelte.js'
@@ -35,7 +35,24 @@
     let closingNote = $state('')
     let closeRevision = $state()
     const closeChanged = $derived(closeRevision !== call.revision)
-    let text = $state('')
+    // The store owns the text while a drawer is closed or a different incident is selected.
+    const reply = $derived(board.replyDrafts[id])
+    const text = $derived(reply?.text ?? '')
+    let failure = $state('')
+    function writeReply(value) {
+        if (!value) delete board.replyDrafts[id]
+        else board.replyDrafts[id] = { text: value, recipient: call.callerNumber }
+    }
+    let updateList = $state()
+    async function jumpToUpdate() {
+        const first = updates.find(entry => entry.seq > (board.seenCallerUpdates[id] || 0))
+        if (!first) return
+        await tick()
+        const row = updateList?.querySelector('[data-seq="' + first.seq + '"]')
+        if (!row || board.selected !== id) return
+        row.focus({ preventScroll: true })
+        row.scrollIntoView({ block: 'center' })
+    }
     let outcome = $state('')
     let into = $state('')
     function draft() {
@@ -86,6 +103,7 @@
             lastSeq = callIntent.seq
             const target = callIntent.mode
             callIntent.mode = ''
+            if (target === 'updates') { jumpToUpdate(); return }
             mode = ''
             show(target)
         }
@@ -105,6 +123,8 @@
         }
     })
     function show(next = '') {
+        if (next === 'updates') { jumpToUpdate(); return }
+        failure = ''
         mode = mode === next ? '' : next
         board.point = null
         if (mode === 'edit') edit = draft()
@@ -113,14 +133,15 @@
         if (mode) requestAnimationFrame(() => formBox?.scrollIntoView({ block: 'nearest' }))
     }
     async function submit(name, extra, success) {
-        if (busy) return
+        if (busy || board.selected !== id) return
+        const sent = reply
+        if (name === 'reply' && (!sent?.recipient || sent.recipient !== call.callerNumber)) return
+        failure = ''
         busy = true
-        const result = await act(name, { id, ...extra }, success)
+        const result = await act(name, { id, ...extra }, success, message => failure = message)
         busy = false
-        if (result && board.selected === id) {
-            if (name === 'reply') text = ''
-            show()
-        }
+        if (result && name === 'reply' && board.replyDrafts[id] === sent) delete board.replyDrafts[id]
+        if (result && board.selected === id && formBox?.isConnected && (name !== 'reply' || !reply)) show()
     }
     function removeOfficer(e, unit) {
         const citizenid = unit.citizenid
@@ -177,10 +198,10 @@
         <p class="select-text text-dark-2 description">{call.description}</p>
     {/if}
     {#if updates.length}
-        <section class="caller-updates" aria-live="polite">
+        <section bind:this={updateList} class="caller-updates" aria-live="polite">
             <h3 class="section-title">Caller updates</h3>
             {#each updates as entry (entry.seq)}
-                <p class="select-text"><span class="num muted">{time(entry.at)}</span> {entry.text}</p>
+                <p tabindex="-1" data-seq={entry.seq} class="select-text"><span class="num muted">{time(entry.at)}</span> {entry.text}</p>
             {/each}
             <div bind:this={latestMessage}></div>
         </section>
@@ -229,6 +250,9 @@
         <Button variant="outline" size="sm" onclick={() => show('transport')}>{h ? 'Update transport' : 'Announce patient'}</Button>
     {/if}
 
+    {#if text && mode !== 'reply'}
+        <button class="inline-action" onclick={() => show('reply')}>Resume draft · #{id}</button>
+    {/if}
     {#if mode}
         <div bind:this={formBox}>
             {#if mode === 'backup'}<Backup {call} done={() => show()} />
@@ -238,13 +262,19 @@
                     <div class="spread"><b>{{ reply: 'Text caller', edit: 'Edit call', close: 'Close call', merge: 'Merge calls' }[mode]} · #{id}</b>
                         <button class="inline-action" onclick={() => show()}>Cancel</button>
                     </div>
+                    {#if failure}<p class="error" role="alert">{failure}</p>{/if}
                     {#if mode === 'reply'}
-                        <label><span class="caption">Message from 911</span><textarea rows="3" maxlength="200" bind:value={text}></textarea></label>
-                        <Button size="sm" disabled={!text.trim()} onclick={() => submit('reply', { message: text.trim() }, 'Text sent')}>Send text</Button>
+                        {#if call.callerNumber}
+                            <label><span class="caption">Message from 911 · {call.callerNumber}</span><textarea rows="3" maxlength="200" value={text} oninput={e => writeReply(e.currentTarget.value)}></textarea></label>
+                            <Button size="sm" disabled={!text.trim()} onclick={() => submit('reply', { message: text.trim(), recipient: reply.recipient }, 'Text sent')}>Send text</Button>
+                            {#if text}<button class="inline-action" onclick={() => { writeReply(''); show() }}>Discard draft</button>{/if}
+                        {:else}
+                            <p class="error">This caller no longer has a phone number.</p>
+                        {/if}
                     {:else if mode === 'edit'}
                         <Input label="Title" bind:value={edit.title} />
                         <label><span class="caption">Description</span><textarea rows="3" maxlength="500" bind:value={edit.description}></textarea></label>
-                        <Segmented options={priorities} bind:value={edit.priority} />
+                        <Segmented label="Priority" options={priorities} bind:value={edit.priority} />
                         {#if canMove}
                             {#if board.console}<p class="sub">{board.point ? 'New location · ' + board.point.x + ', ' + board.point.y : 'Click the map to move this call.'}</p>
                             {:else}<Button size="sm" variant="outline" onclick={() => act('openConsole')}>Move on map</Button>{/if}
@@ -349,10 +379,12 @@
     .details.inline { gap: 8px; }
     .description, .caller-updates p { white-space: pre-wrap; user-select: text; }
     .caller-updates { border-left: 2px solid var(--tone-blue); padding-left: 8px; }
-    .caller-updates p { margin-top: 4px; }
+    .caller-updates p { margin-top: 4px; padding: 4px; border-radius: var(--radius-sm); }
+    .caller-updates p:focus { outline: 2px solid var(--accent-light); outline-offset: 1px; animation: update-cue 1.4s var(--ease); }
+    @keyframes update-cue { from { background: var(--accent-25); } }
     .details.inline .sep { padding-top: 8px; }
     .drawer-hint {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--text-dim);
         text-align: center;
         padding-top: 2px;

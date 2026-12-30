@@ -22,7 +22,7 @@
 </script>
 
 {#snippet record(w)}
-    {#if w.plate}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:w.plate})}>Open in MDT</Button>{/if}
+    {#if w.plate}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:w.plate})}>Open in MDT<span class="sr-only"> {w.plate}</span></Button>{/if}
 {/snippet}
 {#snippet flag(w)}
     <Status tone={w.kind==='stolen'?'red':'amber'} label={w.kind==='stolen'?'Stolen':'BOLO'}/>
@@ -33,7 +33,7 @@
     {#if !compact}<h2 class="title">Wanted vehicles · {rows.length}</h2>{/if}
     <div class={compact ? 'stack' : 'filters'}>
         <Input label="Find a vehicle" placeholder="Plate, model or description" bind:value={query}/>
-        <Segmented options={[{value:'all',label:'All'},{value:'bolo',label:'BOLO'},{value:'stolen',label:'Stolen'}]} bind:value={kind}/>
+        <Segmented label="Alert type" options={[{value:'all',label:'All'},{value:'bolo',label:'BOLO'},{value:'stolen',label:'Stolen'}]} bind:value={kind}/>
     </div>
     {#each unavailable as source}
         <p class="stale" role="status">
@@ -62,6 +62,8 @@
 </div>
 <style>
     .stale { color:var(--tone-amber); font-size:12px; font-weight:600; }
-    .wide { height:100%; padding:22px 26px; gap:20px; }
+    .wide { height:100%; padding:24px; gap:16px; }
+    .wide .scroll { overflow-x:auto; }
+    h2.title { font-size:22px; }
     .filters { display:grid; grid-template-columns:minmax(310px,460px) 300px; align-items:end; gap:16px; }
 </style>
