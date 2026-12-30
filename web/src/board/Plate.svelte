@@ -38,7 +38,8 @@
             <span class="font-display text-xl font-bold text-text uppercase">{result.plate}</span>
             {#if result.stolen}<span class="font-display text-sm font-bold uppercase" style="color: var(--tone-red)">Reported stolen</span>{/if}
         </p>
-        <p><span class="text-muted">Model</span> {result.model ?? 'Unknown'}</p>
+        <p><span class="text-muted">Make</span> {result.brand || 'Unknown'}</p>
+        <p><span class="text-muted">Model</span> {result.model || 'Unknown'}</p>
         <p><span class="text-muted">Owner</span> {result.owner ?? 'Unknown'}</p>
         {#if result.vin}<p><span class="text-muted">VIN</span> <span class="select-text">{result.vin}</span></p>{/if}
         {#if shortcuts}
@@ -54,8 +55,7 @@
         {#each board.reads as row}
             {#snippet contents()}
                 <span class="num" style="color:{row.tone?'var(--tone-'+row.tone+')':'var(--text)'}">{row.plate}</span>
-                <span class="truncate flex-1 text-left">{row.model || '—'}</span>
-                <span class="sub">{row.ahead?'Front':'Rear'}</span><span class="num muted">{time(row.at)}</span>
+                <span class="sub flex-1 text-left">{row.ahead?'Front':'Rear'}</span><span class="num muted">{time(row.at)}</span>
             {/snippet}
             {#if shortcuts}
                 <button class="line" onclick={()=>act('openMdt',{kind:'plate',value:row.plate})}>{@render contents()}</button>
@@ -68,7 +68,7 @@
     {#each board.hits as hit}
         <div class="sheet">
             <div class="spread"><b class="num">{hit.plate}</b><b class="amber">{hitLabel[hit.kind] || 'Plate alert'}</b><span class="sub">{time(hit.at)}</span></div>
-            <p>{hit.model || 'Unknown model'} · {hit.ahead?'Ahead':'Behind'}</p>
+            <p>{hit.ahead?'Ahead':'Behind'}</p>
             <p class="sub">{hit.street} · {hit.text}</p>
             <div class="pairs">
                 {#if shortcuts}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:hit.plate})}>Open in MDT</Button>{/if}

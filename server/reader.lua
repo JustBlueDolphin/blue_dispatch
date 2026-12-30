@@ -127,7 +127,6 @@ local function removeDisabled(mdt)
         crew.last = {}
         for _, read in ipairs(crew.reads) do
             if mdt[read.source] == false then read.tone, read.source = nil, nil end
-            if read.boloModel and not bulletins then read.model, read.boloModel = nil, nil end
         end
     end
     for _, seen in pairs(recent) do
@@ -135,17 +134,14 @@ local function removeDisabled(mdt)
             local hit = seen.hits[i]
             if mdt[sourceFor[hit.kind]] == false then
                 table.remove(seen.hits, i)
-            else
-                if hit.boloModel and not bulletins then hit.model, hit.boloModel = nil, nil end
-                if hit.reasons then
-                    local kept, texts = {}, {}
-                    for _, reason in ipairs(hit.reasons) do
-                        if mdt[sourceFor[reason.kind]] ~= false then
-                            kept[#kept + 1], texts[#texts + 1] = reason, reason.text
-                        end
+            elseif hit.reasons then
+                local kept, texts = {}, {}
+                for _, reason in ipairs(hit.reasons) do
+                    if mdt[sourceFor[reason.kind]] ~= false then
+                        kept[#kept + 1], texts[#texts + 1] = reason, reason.text
                     end
-                    hit.reasons, hit.text = kept, table.concat(texts, '. ')
                 end
+                hit.reasons, hit.text = kept, table.concat(texts, '. ')
             end
         end
     end
@@ -266,7 +262,7 @@ local function details(plate, entry)
     local alarm = #reasons > 0 and flags[1].kind or nil
     local text = table.concat(reasons, '. ')
     if alarm == 'bolo' and not bolo.stale and #reasons == 1 then text = bolo.text end
-    return flags, tone, smog, alarm, text, bolo and bolo.model or nil
+    return flags, tone, smog, alarm, text
 end
 
 local function policeCar(src)
@@ -389,19 +385,17 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
     syncMdt()
     if plates[plate] ~= entry then return end
     now = os.time()
-    local flags, tone, smog, alarm, text, fallback = details(plate, entry)
+    local flags, tone, smog, alarm, text = details(plate, entry)
     local crew = crews[car] or { reads = {}, hits = {}, last = {} }
     crews[car] = crew
     local previous = crew.last[ahead]
     local read
     if not previous or previous.plate ~= plate or previous.tone ~= tone or now - previous.seen > 3 then
-        local info = viewers.core('GetVehiclesByHash', GetEntityModel(vehicle))
-        local model = info and policy.text(info.name, 60)
-        read = { plate = plate, model = model or fallback, ahead = ahead, at = now, tone = tone,
-            source = sourceFor[alarm], boloModel = not model and fallback and true or nil }
+        -- Only an explicit plate lookup returns the registered vehicle model.
+        read = { plate = plate, ahead = ahead, at = now, tone = tone, source = sourceFor[alarm] }
         table.insert(crew.reads, 1, read)
         crew.reads[21] = nil
-        crew.last[ahead] = { plate = plate, tone = tone, model = read.model, boloModel = read.boloModel }
+        crew.last[ahead] = { plate = plate, tone = tone }
     end
     crew.last[ahead].seen = now
 
@@ -409,8 +403,7 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
     if alarm and (crew.hits[plate] or 0) <= now then
         crew.hits[plate] = now + 180
         hit = {
-            plate = plate, model = crew.last[ahead].model, kind = alarm, text = text,
-            boloModel = crew.last[ahead].boloModel,
+            plate = plate, kind = alarm, text = text,
             x = p.x, y = p.y, z = p.z, street = '', at = now, ahead = ahead,
         }
         -- Preserve independent reasons only for hits spanning multiple sources.

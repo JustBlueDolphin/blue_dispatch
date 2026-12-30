@@ -112,6 +112,24 @@ test('200 calls, 60 moving units and nearest eligible units', () => {
     assert.equal(b.selected, null)
 })
 
+test('automatic radar reads and matches omit vehicle names without changing wanted records', () => {
+    const { b, send } = setup('police')
+    const car = { plate: 'ONE', model: 'Oracle XS', brand: 'Ubermacht', make: 'Ubermacht', boloModel: true,
+        speed: 52, color: 'Blue', kind: 'bolo', text: 'Check plate' }
+    send('reader', { shown: true, front: car, rear: car })
+    send('reads', [car])
+    send('hit', car)
+    send('wanted', [car])
+    for (const row of [b.reader.front, b.reader.rear, b.reads[0], b.hits[0], b.hit]) {
+        assert.equal(row.plate, 'ONE')
+        for (const key of ['brand', 'make', 'model', 'boloModel']) assert.equal(key in row, false)
+    }
+    assert.equal(b.reader.front.speed, 52)
+    assert.equal(b.reader.rear.color, 'Blue')
+    assert.equal(b.hit.text, 'Check plate')
+    assert.equal(b.wanted[0].model, 'Oracle XS')
+})
+
 test('reader snapshots replace both cars together, including flags, lock and missing smog', () => {
     const { b, send } = setup('police')
     send('prefs', { readerLimit: 0, readerPos: { x: .4, y: .6 } })

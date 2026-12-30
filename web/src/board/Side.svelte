@@ -12,7 +12,9 @@
 
 <div class="right-stack">
     {#if me.plate}
-        <PlateScanner {condensed} {driving} />
+        {#key board.session}
+            <PlateScanner {condensed} {driving} />
+        {/key}
     {/if}
     <Radio condensed={condensed || driving} />
     <Units bind:drawer {driving} />

@@ -3,6 +3,7 @@
     import { board } from '../lib/store.svelte.js'
     import { openMenu } from '../lib/menu.svelte.js'
     import { act } from '../lib/nui.js'
+    import { say } from '../lib/toast.svelte.js'
     import { dateTime, time, hitLabel, speedLabel, smogLabel } from '../lib/format.js'
     import Icon from '../lib/Icon.svelte'
 
@@ -21,7 +22,6 @@
     const activeSide = $derived(reader?.[side] ? side : (reader?.front ? 'front' : reader?.rear ? 'rear' : side))
     const active = $derived(lookup ?? reader?.[activeSide])
     const shownPlate = $derived(active?.plate || '')
-    const shownModel = $derived(active?.model || '—')
     const shownColor = $derived(active?.color || '—')
     const shownOwner = $derived(lookup ? lookup.owner || 'Unknown' : '—')
     const queryResult = $derived(!busy && lookup?.plate === query.trim().toUpperCase() ? lookup : null)
@@ -44,6 +44,13 @@
     let queryField = $state()
     $effect(() => {
         if (mode === 'run' && queryField && !driving && !condensed) queryField.focus()
+    })
+    // This local Dispatch return is dismissed with the lookup, including on a character change.
+    $effect(() => {
+        if (!lookup) return
+        const vehicle = [lookup.brand, lookup.model].filter(Boolean).join(' ')
+        const result = lookup.unavailable ? 'Registry unavailable' : vehicle || 'No vehicle details on file'
+        return say(`${lookup.plate} · ${result}`)
     })
 
     async function runPlate(plate) {
@@ -69,13 +76,13 @@
 
     function openScannerMenu(e, record = mode === 'scanner' ? active : mode === 'run' ? queryResult : null) {
         if (condensed || driving) return
-        const { plate, model, ownerCitizenid } = record ?? {}
+        const { plate, ownerCitizenid } = record ?? {}
         const nextSide = activeSide === 'front' ? 'rear' : 'front'
         const history = mode === 'history'
         openMenu(e, {
             title: plate ? `Plate · ${plate}` : title,
-            subtitle: model,
             items: [
+                plate && record !== lookup && { icon: 'search', label: `Run ${plate}`, disabled: busy, action: () => runPlate(plate) },
                 { icon: 'search', label: 'Run plate manually…', disabled: busy, action: () => { mode = 'run' } },
                 { icon: 'car', label: 'Scan vehicle ahead', disabled: busy, action: () => runPlate() },
                 shortcuts && plate && { divider: true },
@@ -161,8 +168,9 @@
                             <span class="num" style="color:var(--tone-red)">{h.plate}</span>
                             <span class="code-pill" style="--tone:var(--tone-amber)">{hitLabel[h.kind] || 'Alert'}</span>
                         </div>
-                        <div class="sub truncate">{h.model || 'Unknown'} · {h.street || (h.ahead ? 'Ahead' : 'Behind')}</div>
+                        <div class="sub truncate">{h.ahead ? 'Ahead' : 'Behind'}{h.street ? ' · ' + h.street : ''}</div>
                         <div class="line mt-1">
+                            <button class="inline-action" disabled={busy} onclick={() => runPlate(h.plate)}>Run plate</button>
                             {#if shortcuts}<button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: h.plate })}>MDT</button>{/if}
                             <button class="inline-action" onclick={() => act('hitCall', { plate: h.plate }, 'Call created')}>Create call</button>
                         </div>
@@ -173,8 +181,7 @@
             {#each board.reads as r (r)}
                 <button class="read-row" disabled={busy} onclick={() => runPlate(r.plate)} oncontextmenu={e => openScannerMenu(e, r)}>
                     <span class="num" style="color:{r.tone ? 'var(--tone-' + r.tone + ')' : 'var(--text)'}">{r.plate}</span>
-                    <span class="truncate flex-1 text-left sub">{r.model || '—'}</span>
-                    <span class="sub">{r.ahead ? 'F' : 'R'}</span>
+                    <span class="sub flex-1 text-left">{r.ahead ? 'Front' : 'Rear'}</span>
                     <span class="num muted">{time(r.at)}</span>
                 </button>
             {:else}
@@ -183,29 +190,38 @@
         </div>
     {:else if !condensed && active}
         <div class="scanner-grid">
-            <dl class="meta-col">
-                {#if lookup}
-                    <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
-                        {#key lookup.ownerCitizenid}
-                            {#if shortcuts && lookup.ownerCitizenid && !driving}
-                                <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
-                            {:else}{shownOwner}{/if}
-                        {/key}
-                    </dd></div>
+            <div>
+                <dl class="meta-col">
+                    {#if lookup}
+                        <div><dt>Make</dt><dd class="truncate" title={lookup.brand}>{lookup.brand || '—'}</dd></div>
+                        <div><dt>Model</dt><dd class="truncate" title={lookup.model}>{lookup.model || '—'}</dd></div>
+                        <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
+                            {#key lookup.ownerCitizenid}
+                                {#if shortcuts && lookup.ownerCitizenid && !driving}
+                                    <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
+                                {:else}{shownOwner}{/if}
+                            {/key}
+                        </dd></div>
+                    {:else}
+                        <div><dt>Colour</dt><dd class="truncate">{shownColor}</dd></div>
+                        <div>
+                            <dt>Speed</dt>
+                            <dd class={['num', { over: limit > 0 && active?.speed > limit }]}>{shownSpeed}</dd>
+                        </div>
+                        <div>
+                            <dt>Smog</dt>
+                            <dd style:color={shownSmog ? `var(--tone-${shownSmog.tone})` : undefined}>
+                                {smogLabel(shownSmog)}
+                            </dd>
+                        </div>
+                    {/if}
+                </dl>
+                {#if !lookup && !driving}
+                    <button class="run-btn check-plate" disabled={busy} onclick={() => runPlate(shownPlate)}>
+                        {busy ? 'Checking…' : 'Run this plate'}
+                    </button>
                 {/if}
-                <div><dt>Colour</dt><dd class="truncate">{shownColor}</dd></div>
-                <div><dt>Model</dt><dd class="truncate" title={shownModel}>{shownModel}</dd></div>
-                <div>
-                    <dt>Speed</dt>
-                    <dd class={['num', { over: limit > 0 && active?.speed > limit }]}>{shownSpeed}</dd>
-                </div>
-                <div>
-                    <dt>Smog</dt>
-                    <dd style:color={shownSmog ? `var(--tone-${shownSmog.tone})` : undefined}>
-                        {smogLabel(shownSmog)}
-                    </dd>
-                </div>
-            </dl>
+            </div>
 
             <div class="plate-col">
                 {#if !driving && lookup}
@@ -355,6 +371,7 @@
         min-width: 0;
     }
     .meta-col dd.over { color: var(--tone-amber); }
+    .check-plate { margin-top: 6px; color: var(--tone-blue); }
 
     .plate-col {
         display: flex;

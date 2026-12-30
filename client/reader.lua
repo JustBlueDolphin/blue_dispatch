@@ -1,4 +1,4 @@
--- Vehicle and speed are local display data. The server sees only the target network ID.
+-- Colour and speed are local display data. The server sees only the target network ID.
 local state = require 'client.state'
 local policy = require 'shared.policy'
 local unitConvar = GetConvar and GetConvar('blue_dispatch:unit', ''):lower() or ''
@@ -137,7 +137,7 @@ local function display(side)
         end
     end
     return {
-        plate = row.plate, model = row.model, color = row.color, at = row.at,
+        plate = row.plate, color = row.color, at = row.at,
         speed = row.speed, locked = hold, flags = row.flags, smog = row.smog, stolenUnknown = row.stolenUnknown,
     }
 end
@@ -173,11 +173,8 @@ local function result(side, handle)
     if old and old.netId == netId and old.entity == entity and old.plate == plate then
         rows[side] = old
     else
-        local code = GetDisplayNameFromVehicleModel(GetEntityModel(entity))
-        local label = GetLabelText(code)
         rows[side] = {
             entity = entity, netId = netId, plate = plate, speed = speed(entity), flags = {},
-            model = label and label ~= 'NULL' and label or code,
             color = colorOf(entity),
             at = GetCloudTimeAsInt and GetCloudTimeAsInt() or nil,
         }

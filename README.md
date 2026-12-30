@@ -6,7 +6,7 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 [Download blue_dispatch.zip](https://github.com/JustBlueDolphin/blue_dispatch/releases/latest/download/blue_dispatch.zip) · [Installation](#installation) · [Controls & commands](#controls--commands) · [NUI & Server Contract](docs/CONTRACT.md)
 
-## Dispatch v2.1.0 with the MDT
+## Dispatch v2.1.1 with the MDT
 
 Dispatch works on its own. Pair it with [blue_mdt v0.5.0](https://github.com/JustBlueDolphin/blue_mdt/releases/tag/v0.5.0) for the following workflows.
 
@@ -19,7 +19,11 @@ Dispatch works on its own. Pair it with [blue_mdt v0.5.0](https://github.com/Jus
 
 ### Built-in speed radar and plate reader
 
+**New in v2.1.1** — The front and rear rows pair each plate with a red seven-segment speed display. Set **Unit actions → Alert preferences → Speed alert limit** to see how far each vehicle is above or below the limit. Set it to zero to turn off the comparison.
+
 The [radar](client/reader.lua) works without an MDT or separate radar resource. Enable **/dispatchadmin → Operations → Plate reader**, go on duty as police and sit in either front seat of a class 18 emergency vehicle. Press `[` or use `/platereader` to toggle scanning. Press `]` to hold or release both rows. Hold **J** for the displayed hit action.
+
+Automatic scans, hit alerts and scan history omit the vehicle make and model. To check the registration, select **Front** or **Rear** in Dispatch and choose **Run this plate**. The result stays on that plate until you choose **Return to live**.
 
 With the MDT and `qbx_vehicles` on clean Qbox, the reader checks vehicle BOLOs, registered-owner arrest warrants and driver licence flags. Person BOLOs appear on the Wanted board. Confirm the driver separately. Stolen status and VIN inspection require a compatible VIN provider. See [stock and VIN behaviour](docs/PAIRING.md#speed-radar-and-plates).
 
@@ -51,7 +55,7 @@ This recording shows the earlier navy interface. The screenshots below show the 
 
 - **Field HUD** — Use F9 to show the board and F10 to control it.
   - **Calls** show priority, response and backup separately. Choose **All** or **Unassigned**, then toggle **Compact** independently. Use **Nearest first** to sort by distance. Expand a call for its full report and vehicle information.
-  - **Plate reader** shows front and rear reads, speed, smog and flags. Use **Run plate** for a manual lookup. The scan log lists all retained reads, up to 20.
+  - **Plate reader** shows front and rear plates, speed, smog and flags. In Dispatch, choose **Front** or **Rear** and select **Run this plate**, or use **Run plate** to enter a number. Only the lookup shows the registered make and model when available. Select **Return to live** to resume scanning. The scan log retains up to 20 reads.
   - **Radio channels** show linked calls and unit counts. Choose a channel to tune radio 1 or radio 2.
   - **Units on duty** lists crews, active channels, assignments and status codes. The available count excludes assigned, busy and dispatch units.
 - **Patrol groups** let up to four officers or medics of the same service ride together. Right-click a partner under **Units on duty** and choose the **Join** action for their callsign. You join their current calls if eligible. Any member can attach or detach the crew. Dispatchers and supervisors can also change one officer's assignment. A full call rejects the whole group, and a medic must finish an active handover before the crew can detach.
@@ -171,7 +175,7 @@ npm test         # run state reducer unit tests
 npm run build    # rebuild web/build/
 ```
 
-From the resource root, run `lua5.4 test/roster_test.lua`, `lua5.4 test/beds_test.lua` and `lua5.4 test/integrations_test.lua` for offline roster, arrival, handover, bed recovery and integration checks.
+From the resource root, run `lua5.4 test/roster_test.lua`, `lua5.4 test/beds_test.lua`, `lua5.4 test/integrations_test.lua` and `lua5.4 test/plate_test.lua` for offline roster, arrival, handover, bed recovery, integration and plate lookup checks.
 
 ## Licence
 

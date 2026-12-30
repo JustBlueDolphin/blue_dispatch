@@ -48,7 +48,7 @@
         {const h = $derived(board.hit)}
         <div class="popup plate-hit" style="--tone:var(--tone-amber)">
             <div class="spread"><b class="line tone"><Icon name="car" />{hitLabel[h.kind] || 'Plate alert'}</b><span>{h.ahead ? 'Ahead' : 'Behind'}</span></div>
-            <div class="line"><span class="badge">{h.plate}</span><b>{h.model}</b></div>
+            <div class="line"><span class="badge">{h.plate}</span></div>
             {#if !strip}<p class="preview">{h.street} · {h.text}</p>{/if}
             <p class="sub">Hold <Key>J</Key> Create call · Default key</p>
         </div>

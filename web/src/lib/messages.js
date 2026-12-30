@@ -132,8 +132,8 @@ function remember(b, title, body, sources) {
 
 const sourceFor = { bolo: 'bulletins', warrant: 'plateFlags', licence: 'plateFlags' }
 const allowed = (b, row) => b.me?.mdt?.[sourceFor[row.kind]] !== false
-function cleanRead(b, row) {
-    if (row.boloModel && b.me?.mdt?.bulletins === false) row = { ...row, model: null, boloModel: false }
+// Older clients may still send vehicle names. Only explicit registration returns identify a car.
+function cleanRead(b, { brand, make, model, boloModel, ...row }) {
     return b.me?.mdt?.[row.source] === false ? { ...row, source: null, tone: null } : row
 }
 function cleanHit(b, hit) {
@@ -197,7 +197,13 @@ export function receive(b, action, payload) {
         case 'reader':
             b.reader = null
             if (data.shown && b.me?.service==='police' && b.prefs.reader) {
-                const row = r => r?.plate ? { ...r, flags: list(r.flags).filter(flag => allowed(b, flag)), smog: r.smog?.value != null ? r.smog : null } : null
+                const row = r => {
+                    if (!r?.plate) return null
+                    const read = cleanRead(b, r)
+                    read.flags = list(r.flags).filter(flag => allowed(b, flag))
+                    read.smog = r.smog?.value != null ? r.smog : null
+                    return read
+                }
                 b.reader = { ...data, front: row(data.front), rear: row(data.rear) }
             } else b.positionReader = false
             break

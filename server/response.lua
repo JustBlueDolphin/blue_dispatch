@@ -248,7 +248,7 @@ function response.hit(v, data)
         coords = { x = hit.x, y = hit.y, z = hit.z or 0.0 }, priority = 2, origin = 'reader',
         key = 'reader:' .. hit.plate, keySeconds = 180, moves = true, who = viewers.name(v),
         description = policy.text(hit.text, 500), vehicle = {
-            plate = hit.plate, model = hit.model, stolen = hit.kind == 'stolen',
+            plate = hit.plate, stolen = hit.kind == 'stolen',
         },
     })
     return c and { ok = true, id = c.id } or fail('Please try again')

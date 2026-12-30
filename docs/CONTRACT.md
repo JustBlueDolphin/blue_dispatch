@@ -25,11 +25,11 @@ LogEntry  { at, kind, who?, text }
 Status    { value, label, code, tone: 'green'|'amber'|'red'|'blue'|'grey' }
 AlertKind { kind, label, code, priority, on, cooldown }
 Wanted    { id, kind: 'stolen'|'bolo', plate?, model?, name?, text, by?, created, mdt, stale? }
-Hit       { plate, model?, kind: 'stolen'|'bolo'|'warrant'|'licence', text, x, y, z?, street, area?, at, ahead,
-            reasons?: [{kind,text}], boloModel? }
-ReaderRow { plate, model?, color?, at?, speed, locked, flags: [{ kind: 'stolen'|'bolo'|'warrant'|'licence'|'vin'|'smog',
+Hit       { plate, kind: 'stolen'|'bolo'|'warrant'|'licence', text, x, y, z?, street, area?, at, ahead,
+            reasons?: [{kind,text}] }
+ReaderRow { plate, color?, at?, speed, locked, flags: [{ kind: 'stolen'|'bolo'|'warrant'|'licence'|'vin'|'smog',
             text, tone: 'red'|'amber' }], smog?: { value, band, tone: 'green'|'amber'|'red'|'grey' } }
-Read      { plate, model?, at, ahead, tone?: 'red'|'amber', source?: 'bulletins'|'plateFlags', boloModel? }
+Read      { plate, at, ahead, tone?: 'red'|'amber', source?: 'bulletins'|'plateFlags' }
 Prefs     { muted, volume: 0..100, reader, route, readerLimit: 0..250, readerPos?: { x: 0..1, y: 0..1 } }
 Settings  { revision, needsRepair?, dispatcherJobs: string[], producers: { [resource]: Owner[] }, autoCloseMinutes: 5..1440,
             cooldown: 10..3600, channels: { [channel]: label }, popups, supervisorGrade: 0..10,
@@ -101,6 +101,8 @@ Include the revision displayed when starting an edit, sharing change, close, bac
 Call mutations wait up to two seconds for the queued SQL transaction. A response with `ok: false, pending: true` means the board has already changed. Check its current state before retrying. The server retries failed batches every five seconds, limits new work during an outage and replays its resource KVP journal before loading open calls.
 
 ## Server integrations
+
+Since v2.1.1, live reader rows, scan history, hits and calls created from hits omit the vehicle make and model. The explicit `plate` lookup returns `brand` and `model` when available from the registration. A missing registration leaves those fields empty even when the vehicle is in view.
 
 See [pairing and viewer access](PAIRING.md) for the optional MDT role checks, scoped call exports and server-local plate hit notifications. Each resource advertises only its own feature switches through `GetMdtFeatures()` on Dispatch or `DispatchFeatures()` on the MDT. Always use the effective flags in `Me.mdt` for field controls. A feature flag alone never grants player access.
 

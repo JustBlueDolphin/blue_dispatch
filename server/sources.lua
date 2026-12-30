@@ -476,10 +476,16 @@ function sources.plate(plate)
             row = MySQL.single.await([[SELECT MAX(citizenid) AS citizenid, MAX(vehicle) AS model
                 FROM player_vehicles WHERE UPPER(TRIM(plate)) = ? HAVING COUNT(*) = 1]], { plate })
             if not row then return { plate = plate } end
-            local info = row.model and viewers.core('GetVehiclesByName', row.model)
-            row.model = info and info.name or row.model
         else
             return unavailable
+        end
+        -- Resolve only the registered vehicle. Both registries can store a spawn code.
+        local model = policy.text(row.model, 60)
+        local info = model and viewers.core('GetVehiclesByName', model:lower())
+        local brand
+        if type(info) == 'table' then
+            brand = policy.text(info.brand, 60)
+            model = policy.text(info.name, 60) or model
         end
         local owner
         if row.citizenid then
@@ -487,7 +493,7 @@ function sources.plate(plate)
             owner = p and p.PlayerData and fullName(p.PlayerData) or nil
         end
         if GetResourceState('blue_vin') ~= registry then return unavailable end
-        return { plate = plate, vin = vin, model = row.model, owner = owner, ownerCitizenid = row.citizenid, stolen = stolen }
+        return { plate = plate, vin = vin, brand = brand, model = model, owner = owner, ownerCitizenid = row.citizenid, stolen = stolen }
     end)
     if not ok then return unavailable end
     return result

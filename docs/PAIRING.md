@@ -59,6 +59,7 @@ Enable **/dispatchadmin → Operations → Plate reader**. On-duty police in eit
 | `]` | Freeze both rows when a target is present. Press again to resume. |
 | Hold **J** | Call in the displayed plate hit or perform the displayed call action |
 | **G** | Route to the latest visible call popup |
+| **Front** or **Rear** → **Run this plate** | Show the registered make and model in Dispatch when available |
 | **Run plate** / **Return to live** | Look up a plate manually, then resume the live display |
 | **Plate reader actions → Scan log** | Review the patrol vehicle’s last 20 reads |
 

@@ -103,11 +103,11 @@ const wanted = [
 ].map(([plate,model,text,kind],i) => ({ id:i+1, plate,model,text,kind,by:'1L-02',created:now-1550*(i+1),mdt:kind==='bolo' }))
 const hit = { ...wanted[0], hitId:1, street:'Cougar Ave', at:now, ahead:true, x:-1307,y:-724 }
 const registry = new Map([
-    [hit.plate, { model:hit.model, stolen:true, owner:'Mimi Price', ownerCitizenid:'C14', vin:'1HGCM82633A004352' }],
-    ['89JNV210', { model:'Sultan', stolen:false, owner:'Ellis Chen', ownerCitizenid:'C15' }],
-    ['89KPR251', { model:'Baller', stolen:false, owner:'Alex Hayes', ownerCitizenid:'C16' }],
-    ['11HCP933', { model:'Bison', stolen:true }],
-    ['23SID420', { model:'Comet', stolen:false }],
+    [hit.plate, { brand:'Benefactor', model:hit.model, stolen:true, owner:'Mimi Price', ownerCitizenid:'C14', vin:'1HGCM82633A004352' }],
+    ['89JNV210', { brand:'Karin', model:'Sultan', stolen:false, owner:'Ellis Chen', ownerCitizenid:'C15' }],
+    ['89KPR251', { brand:'Gallivanter', model:'Baller', stolen:false, owner:'Alex Hayes', ownerCitizenid:'C16' }],
+    ['11HCP933', { brand:'Bravado', model:'Bison', stolen:true }],
+    ['23SID420', { brand:'Pfister', model:'Comet', stolen:false }],
 ])
 const BEDS = {
     hospitals: [
@@ -483,7 +483,7 @@ for (const name of ['ready','focus','gps','openMdt','locate','adminClose','reply
                 const stolen = match.kind === 'stolen'
                 const title = stolen ? 'Stolen vehicle' : match.kind === 'bolo' ? 'Wanted vehicle' : 'Plate alert'
                 const row = addCall({service:'police',code:stolen?'10-60':'10-38', origin:'reader', title:title+' - '+match.plate,
-                    description:match.text, x:match.x, y:match.y, street:match.street, vehicle:{plate:match.plate, model:match.model, stolen}})
+                    description:match.text, x:match.x, y:match.y, street:match.street, vehicle:{plate:match.plate, stolen}})
                 return ack({id:row.id})
             }
             case 'quietHere': return {...ok,x:-215,y:-1053}
@@ -670,12 +670,12 @@ export function load() {
         const metric = args.get('unit') === 'kmh'
         dispatch('prefs',{readerLimit:metric ? 105 : 65})
         reader = {unit:metric ? 'kmh' : 'mph',own:metric ? 87 : 54,
-            front:{plate:'41XBL672',model:'Schwartzer',color:'Black',at:now-14,speed:metric ? 132 : 82,locked:true,smog:{value:640,band:'High',tone:'amber'},
+            front:{plate:'41XBL672',color:'Black',at:now-14,speed:metric ? 132 : 82,locked:true,smog:{value:640,band:'High',tone:'amber'},
                 flags:[{kind:'stolen',text:'Reported stolen — Tracker Pinging',tone:'red'},{kind:'smog',text:'Smog 640, limit 599',tone:'amber'}]},
-            rear:{plate:'89KPR251',model:'Baller',color:'Silver',at:now-32,speed:metric ? 76 : 47,locked:false,smog:{value:200,band:'Clean',tone:'green'},flags:{}},
+            rear:{plate:'89KPR251',color:'Silver',at:now-32,speed:metric ? 76 : 47,locked:false,smog:{value:200,band:'Clean',tone:'green'},flags:{}},
             ...(args.has('held')?{held:true,rear:null}:{})}
         updateReader()
-        dispatch('reads',Array.from({length:20},(_,i)=>({plate:i?'8'+i+'KPR25':'41XBL672',ahead:i%2===0,at:now-i*22,model:['Schwartzer','Baller','Sultan','Bison'][i%4],tone:i===0?'red':i===3?'amber':null})))
+        dispatch('reads',Array.from({length:20},(_,i)=>({plate:i?'8'+i+'KPR25':'41XBL672',ahead:i%2===0,at:now-i*22,tone:i===0?'red':i===3?'amber':null})))
         if(view==='reads') board.side='plate'
         if(args.has('outer')) document.querySelector('main').style.background='transparent'
     }
