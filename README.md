@@ -6,11 +6,22 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 [Download blue_dispatch.zip](https://github.com/JustBlueDolphin/blue_dispatch/releases/latest/download/blue_dispatch.zip) · [Installation](#installation) · [Controls & commands](#controls--commands) · [NUI & Server Contract](docs/CONTRACT.md)
 
-## Pairing and radar
+## Dispatch v2.1.0 with the MDT
 
-Use [the pairing guide](docs/PAIRING.md) to connect **blue_mdt 0.5.0**, select individual links or give another server resource access to scoped call data. Dispatch runs independently by default. Shared MDT permissions are opt-in.
+Dispatch works on its own. Pair it with [blue_mdt v0.5.0](https://github.com/JustBlueDolphin/blue_mdt/releases/tag/v0.5.0) for the following workflows.
 
-The speed radar and plate reader are built into [client/reader.lua](client/reader.lua). Enable **/dispatchadmin → Operations → Plate reader**. On duty in either front seat of a police emergency vehicle, use `[` to toggle scanning and `]` to hold or release both rows. The radar works without an MDT.
+| From Dispatch | In the MDT |
+| --- | --- |
+| Assign units in `/cad` | **F11 → Dispatch → Live dispatch** shows the read-only map, active calls and assignments for the viewer's service. |
+| Right-click a call and choose **Open MDT report** | Authorised responders share one report per call by default. Newly attached officers join editable internal drafts on refresh. |
+| Add a comment or update to a call | **Dispatch updates** shows the latest 100 entries alongside the report. The narrative stays separate. |
+| Choose **Treatment in MDT** on an eligible medical call | EMS or hospital staff can confirm the patient and record care. Treatment links and bed information have separate switches. |
+
+### Built-in speed radar and plate reader
+
+The [radar](client/reader.lua) works without an MDT or separate radar resource. Enable **/dispatchadmin → Operations → Plate reader**, go on duty as police and sit in either front seat of a class 18 emergency vehicle. Press `[` or use `/platereader` to toggle scanning. Press `]` to hold or release both rows. Hold **J** for the displayed hit action.
+
+With the MDT and `qbx_vehicles` on clean Qbox, the reader checks vehicle BOLOs, registered-owner arrest warrants and driver licence flags. Person BOLOs appear on the Wanted board. Confirm the driver separately. Stolen status and VIN inspection require a compatible VIN provider. See [stock and VIN behaviour](docs/PAIRING.md#speed-radar-and-plates).
 
 ## Preview
 
@@ -82,9 +93,20 @@ This recording shows the earlier navy interface. The screenshots below show the 
    ```
 6. Start the server and run `/dispatchadmin` in-game to configure dispatcher jobs, trusted alert producer resources, radio channel names, quiet zones, alert cooldowns, and auto-close timers.
 
+### Choose a setup
+
+| Setup | Configuration |
+| --- | --- |
+| Dispatch alone | Keep `mdt.permissions = 'local'` and set `mdt.enabled = false` in [shared/config.lua](shared/config.lua). Calls, assignments and radar stay available. |
+| Dispatch with the MDT | Start `qbx_vehicles`, `blue_mdt` and `blue_dispatch` in that order after the dependencies. Keep the MDT's `cad` module on and its built-in `dispatch` module off. Enable the desired links in both `mdt` here and `dispatchIntegration` in the MDT's `config/server.lua`. |
+| Shared department permissions | First grant `cad.view` to responders and `cad.assign` to supervisors in each primary MDT department. Then set `mdt.permissions = 'required'` here. Dispatch access pauses if the MDT becomes unavailable. |
+| Other server resources | Add the exact resource name and allowed reads to [server/integrations.lua](server/integrations.lua). The list starts empty. Set `mdt.plateHitEvent = true` separately to receive local plate-hit notifications. |
+
+See the [pairing guide](docs/PAIRING.md) for the switches, role checks and example integrations. Restart the changed resources after editing their configuration.
+
 ### Updating an existing server
 
-Back up the resource and database together. Start the updated resource once with schema upgrade permissions. It adds the nullable `runtime_state` column and missing indexes automatically. No manual SQL import is required.
+Back up the resource, database and KVP storage together. Merge your settings into the supplied configuration so you keep the new `mdt` options. Start the updated resource once with schema upgrade permissions. It adds any missing recovery column and indexes automatically. No manual SQL import is required.
 
 Schedule the restart between shifts. Open calls, caller updates, outcomes and unit history survive. Active assignments and handovers end on restart. Rejoin open calls and announce any ongoing transfers again. The updated ambulance integration restores occupied beds. Bed notes are temporary.
 
@@ -149,7 +171,7 @@ npm test         # run state reducer unit tests
 npm run build    # rebuild web/build/
 ```
 
-From the resource root, run `lua5.4 test/roster_test.lua` and `lua5.4 test/beds_test.lua` for offline roster, arrival, handover and bed recovery checks.
+From the resource root, run `lua5.4 test/roster_test.lua`, `lua5.4 test/beds_test.lua` and `lua5.4 test/integrations_test.lua` for offline roster, arrival, handover, bed recovery and integration checks.
 
 ## Licence
 
