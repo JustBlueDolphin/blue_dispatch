@@ -111,7 +111,7 @@
                             <div class="spread"><b class="capitalize">{call.outcome || 'Closed'}</b>{call.closedBy || ''}</div>
                             <p>{call.outcomeNote || 'No closing note'}</p><p class="sub">{dateTime(call.closed)} · Response {duration(call.responseSeconds)}</p>
                         </div>
-                        {#if call.vehicle?.plate && board.me.plate}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:call.vehicle.plate})}>Open {call.vehicle.plate} in MDT</Button>{/if}
+                        {#if call.vehicle?.plate && board.me.plate && board.me.mdt?.shortcuts !== false}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:call.vehicle.plate})}>Open {call.vehicle.plate} in MDT</Button>{/if}
                         {#if call.canEdit}<Button disabled={reopening} onclick={reopen}>{reopening?'Reopening…':'Reopen call'}</Button>{/if}
                         <b>Units · {call.units.length}</b>
                         {#each call.units as u}

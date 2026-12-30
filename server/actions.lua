@@ -72,7 +72,7 @@ action('attach', 10, 1, function(v, data)
     local target = v
     local selfAction = data.citizenid == nil or data.citizenid == v.citizenid
     if not selfAction then
-        if not v.canAssign then return fail('Only supervisors and dispatch can assign units') end
+        if not v.canAssign then return fail('You need dispatch permission to assign other units') end
         local known = type(data.citizenid) == 'string' and viewers.byCitizen(data.citizenid)
         target = known and viewers.same(known)
         if not target or not policy.seesUnit(v, target) or not policy.canSee(target, call) then
@@ -80,7 +80,7 @@ action('attach', 10, 1, function(v, data)
         end
     end
     if data.scope and data.scope ~= 'individual' and data.scope ~= 'group' then return fail('Choose an assignment scope') end
-    if data.scope == 'individual' and not v.canAssign then return fail('Only supervisors can split an assignment') end
+    if data.scope == 'individual' and not v.canAssign then return fail('You need dispatch permission to split an assignment') end
     local members, incomplete = units.groupMembers(target.citizenid)
     if data.scope == 'individual' then members = { target }
     elseif incomplete then return fail('A crew member is reconnecting. Try again shortly') end
@@ -300,7 +300,7 @@ action('locate', 8, 1, function(v, data)
 end)
 
 action('broadcast', 2, 20, function(v, data)
-    if not v.canAssign then return fail('Only supervisors and dispatch can broadcast') end
+    if not v.canAssign then return fail('You need dispatch permission to broadcast') end
     local text, service = policy.text(data.text, 240), data.service
     if not text or service ~= nil and not policy.SERVICES[service] and service ~= 'dispatch' then return fail('Bad message') end
     local message = { from = viewers.name(v), text = text, at = os.time() }
@@ -320,15 +320,22 @@ action('joinRadio', 4, 2, function(_, data)
     return OK
 end)
 
+local mdtFeature = { plate = 'shortcuts', person = 'shortcuts', report = 'reports', medical = 'medical' }
 action('openMdt', 5, 2, function(v, data)
+    local feature = mdtFeature[data.kind]
+    if not feature then return fail('Select an MDT record') end
+    local mdt = board.me(v).mdt
+    if not mdt or mdt[feature] ~= true then return fail('This MDT shortcut is unavailable') end
     if data.kind == 'plate' and v.service ~= 'police' and v.service ~= 'dispatch' then return fail('Police only') end
     if data.callId and not visibleCall(v, data.callId) then return fail('No such call') end
     if data.kind == 'report' then
         if not data.callId and not policy.int(data.value, 1, 4294967295) then return fail('Select a report') end
     elseif data.kind == 'medical' then
         if not data.callId or v.service ~= 'ems' and v.service ~= 'hospital' then return fail('Select a call') end
-    elseif data.kind ~= 'person' and data.kind ~= 'plate' or not policy.text(data.value, 50) then
-        return fail('Select an MDT record')
+    else
+        local value = policy.text(data.value, 50)
+        if not value then return fail('Select an MDT record') end
+        if data.kind == 'plate' and #value > 8 then return fail('The MDT accepts plates up to 8 characters') end
     end
     return OK
 end)

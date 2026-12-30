@@ -82,7 +82,7 @@
             {:else}<span class="muted">{reader.held ? 'On hold, not scanning' : 'No vehicle'}</span><span class="num muted">—</span>{/if}
         {/snippet}
         {const ink = $derived(tone ? 'var(--tone-' + tone + ')' : 'var(--text)')}
-        {#if enabled && r}
+        {#if enabled && r && board.me.mdt?.shortcuts !== false}
             <button class="reading" style:--ink={ink} title="Open {r.plate} in MDT"
                 onclick={() => act('openMdt', { kind: 'plate', value: r.plate })}>
                 {@render contents()}

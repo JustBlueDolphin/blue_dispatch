@@ -11,6 +11,26 @@ function setup(role = 'dispatch') {
     return { b, send }
 }
 
+test('switching off MDT feeds clears held alerts while keeping radar and stolen hits', () => {
+    const { b, send } = setup('police')
+    send('prefs', { reader: true })
+    const reasons = [{ kind: 'stolen', text: 'Stolen' }, { kind: 'warrant', text: 'Warrant' }, { kind: 'bolo', text: 'BOLO' }]
+    const front = { plate: 'ABC', locked: true, speed: 34, flags: reasons }
+    send('reader', { shown: true, front })
+    send('wanted', reasons.slice(2))
+    send('hit', { ...reasons[0], plate: 'ABC', reasons })
+    send('me', { citizenid: 'me', mdt: { plateFlags: false, bulletins: false } })
+    assert.equal(b.reader.front.speed, 34)
+    assert.equal(b.reader.front.locked, true)
+    assert.deepEqual(b.reader.front.flags, [reasons[0]])
+    assert.equal(b.hit.text, 'Stolen')
+    assert.deepEqual(b.wanted, [])
+    send('reader', { shown: true, front })
+    send('wanted', reasons.slice(2))
+    assert.deepEqual(b.reader.front.flags, [reasons[0]])
+    assert.deepEqual(b.wanted, [])
+})
+
 test('empty Lua lists, partial snapshots and old settings', () => {
     for (const empty of [[], {}, undefined]) {
         const { b, send } = setup()

@@ -117,17 +117,17 @@
                 action: requestBackup('clear'),
             },
             { divider: true },
-            me.plate && {
+            me.plate && me.mdt?.reports !== false && {
                 icon: 'doc',
                 label: 'Open MDT report',
                 action: () => act('openMdt', { kind: 'report', value: id, callId: id }),
             },
-            ['ems', 'hospital'].includes(me.service) && {
+            ['ems', 'hospital'].includes(me.service) && me.mdt?.medical !== false && {
                 icon: 'medical',
                 label: 'Treatment in MDT',
                 action: () => act('openMdt', { kind: 'medical', callId: id }),
             },
-            plate && me.plate && {
+            plate && me.plate && me.mdt?.shortcuts !== false && {
                 icon: 'car',
                 label: `Run ${plate} in MDT`,
                 action: () => act('openMdt', { kind: 'plate', value: plate }),

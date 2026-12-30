@@ -1,7 +1,8 @@
--- Who is on the board: on-duty police (job type leo), EMS (type ems) and dispatcher jobs from the settings.
+-- Made with AI. On-duty Qbox services may also require a current MDT department grant.
 local config = require 'shared.config'
 local settings = require 'server.settings'
 local policy = require 'shared.policy'
+local mdtAccess = require 'server.mdtAccess'
 
 local viewers = {}
 
@@ -19,6 +20,29 @@ function viewers.suspend(src)
     if not v then return end
     viewers.current[src] = nil
     viewers.paused[src] = { viewer = v, since = os.time() }
+    -- An MDT change can pause delivery between ticks, before the board records the
+    -- assignment it uses to recover a unit whose call ended during the pause.
+    if mdtAccess.required() then
+        local status = viewers.status(v.citizenid)
+        if status == 'enroute' or status == 'onscene' or status == 'transporting' then
+            viewers.paused[src].assignment = require('server.calls').forUnit(v.citizenid) or false
+        end
+    end
+end
+
+-- Calls and log entries go straight to current recipients between board ticks.
+-- Stop delivery immediately and let the next reconciliation restore or remove the unit.
+local function accessChanged(src)
+    if not mdtAccess.required() then return end
+    if src then return viewers.suspend(tonumber(src)) end
+    for id in pairs(viewers.current) do viewers.suspend(id) end
+end
+
+if AddEventHandler then
+    AddEventHandler('blue_mdt:dispatchAccessChanged', accessChanged)
+    AddEventHandler('onResourceStop', function(name)
+        if name == 'blue_mdt' then accessChanged() end
+    end)
 end
 
 function viewers.suspended(citizenid)
@@ -93,7 +117,12 @@ end
 ---@param data table PlayerData
 ---@return string?
 function viewers.callsign(src, data)
-    local value = Player(src).state.mdtCallsign
+    local mdt = config.mdt
+    local value
+    if (not mdt or (mdt.enabled ~= false and mdt.callsigns ~= false))
+        and require('server.mdtOptions').effective().callsigns then
+        value = Player(src).state.mdtCallsign
+    end
     if type(value) ~= 'string' and type(value) ~= 'number' then value = data.metadata and data.metadata.callsign end
     local callsign = policy.text(tostring(value or ''), 16)
     if callsign ~= 'NO CALLSIGN' then return callsign end
@@ -129,9 +158,20 @@ function viewers.lookup(src)
     if not service then return nil end
 
     local grade = tonumber(type(job.grade) == 'table' and job.grade.level) or 0
+    local canAssign, retry
+    if mdtAccess.required() then
+        if not job.name or job.name == '' then return nil, true end
+        canAssign, retry = mdtAccess.check(src, data.citizenid)
+        if canAssign == nil then
+            viewers.suspend(src)
+            return nil, retry
+        end
+    else
+        canAssign = service == 'dispatch' or grade >= settings.get().supervisorGrade
+    end
     return {
         src = src,
-        grade = grade, canAssign = service == 'dispatch' or grade >= settings.get().supervisorGrade,
+        grade = grade, canAssign = canAssign,
         citizenid = data.citizenid,
         name = policy.text(('%s %s'):format(data.charinfo.firstname, data.charinfo.lastname), 80) or 'Unit',
         callsign = viewers.callsign(src, data),
@@ -145,11 +185,13 @@ end
 function viewers.resolve(src)
     if viewers.paused[src] then return nil end
     local v = viewers.lookup(src)
+    if viewers.paused[src] then return nil end
     local known = viewers.current[src]
     if known and (not v or not viewers.sameUnit(known, v)) then
         viewers.suspend(src)
         return nil
     end
+    if known then known.canAssign = v.canAssign end
     return v
 end
 

@@ -1,7 +1,7 @@
 import { onMessage } from '$kit'
 import { request, act } from './nui.js'
 import { say } from './toast.svelte.js'
-import { callIntent, discardIntents } from './menu.svelte.js'
+import { callIntent, closeMenu, discardIntents } from './menu.svelte.js'
 import { actions, initial, receive, select, watch, finishLog } from './messages.js'
 import { tone } from './tone.js'
 export { list, draftKey, normCall } from './messages.js'
@@ -15,7 +15,11 @@ for (const name of actions) {
         if (name === 'tone') return tone(data?.name, board.prefs.volume)
         const session = board.session
         const consoleOpen = board.console
+        const mdt = board.me?.mdt
         receive(board, name, data)
+        // Menus capture actions when opened. An integration change invalidates that snapshot.
+        if (name === 'me' && ['shortcuts', 'reports', 'medical', 'bulletins', 'plateFlags'].some(
+            key => mdt?.[key] !== board.me?.mdt?.[key])) closeMenu()
         if (board.session !== session || name === 'init' || name === 'admin' || board.console !== consoleOpen ||
             (name === 'visible' && (!board.shown || !board.focus)) ||
             (callIntent.mode && callIntent.id !== board.selected)) discardIntents()

@@ -83,6 +83,10 @@ local function upgrade(name, schema)
 end
 
 local ready = false
+exports('GetMdtFeatures', function()
+    if not ready then return { enabled = false } end
+    return require('server.mdtOptions').localFeatures()
+end)
 exports('DownReady', function() return ready end)
 exports('UnitsOnMap', function() return ready and require('server.settings').get().unitsOnMap end)
 
@@ -112,6 +116,7 @@ MySQL.ready(function()
     require 'server.detect'
     require 'server.reader'
     require 'server.board'
+    require 'server.mdtBridge'
     require 'server.actions'
     ready = true
     lib.print.info('ready')

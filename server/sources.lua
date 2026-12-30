@@ -214,7 +214,7 @@ local function readCalls(rows)
     return rows
 end
 
-exports('GetCall', function(id)
+local function readCall(id)
     id = policy.int(id, 1, 4294967295)
     if not id then return nil end
     local call = calls.get(id)
@@ -222,6 +222,26 @@ exports('GetCall', function(id)
     store.flush()
     local row = MySQL.single.await(callSelect .. 'WHERE c.id = ?', { id })
     return row and readCalls({ row })[1]
+end
+
+exports('GetCall', readCall)
+
+-- The caller supplies its server-side player source. Recheck the viewer after archive reads.
+exports('GetCallFor', function(src, id, purpose)
+    local caller = GetInvokingResource()
+    local link = require 'server.mdtOptions'
+    purpose = purpose or 'reports'
+    if (purpose ~= 'reports' and purpose ~= 'medical') or not link.allows(caller, purpose) then
+        return nil, 'no_permission'
+    end
+    local v = type(src) == 'number' and viewers.resolve(src)
+    if not v then return nil, 'no_permission' end
+    local call = readCall(id)
+    if not call or not viewers.same(v) or not link.allows(caller, purpose) then return nil, 'restricted' end
+    local active = calls.get(call.id)
+    if active then call = liveCall(active) end
+    if not policy.canSee(v, call) then return nil, 'restricted' end
+    return call, v.service
 end)
 
 ---@param filter { citizenid?: string, since?: integer, limit?: integer }?

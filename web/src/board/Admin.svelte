@@ -276,7 +276,7 @@
                 <Input label="911 and 311 cooldown (seconds)" type="number" bind:value={cooldown} hint="10 to 3600" />
                 {#if show('cooldown') && errors.cooldown}<p class="mt-1 text-xs text-danger">{errors.cooldown}</p>{/if}
             </div>
-            <Input label="Supervisor grade" type="number" bind:value={supervisorGrade} hint="0 to 10 · Assign, move, merge and broadcast"/>
+            <Input label="Supervisor grade" type="number" bind:value={supervisorGrade} hint="0 to 10 · Applies only when using local permissions"/>
             <Input label="Unassigned P1 reminder (seconds)" type="number" bind:value={remindSeconds} hint="0 to 600 · 0 turns reminders off"/>
             <Input label="Smog limit" type="number" bind:value={smogLimit} hint="0 to 1500 · 0 turns off the advisory flag"/>
             <Row label="Plate reader" description="Allow on-duty police to scan vehicles."><Toggle label="Plate reader" checked={plateReader} onchange={v=>plateReader=v}/></Row>

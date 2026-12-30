@@ -14,6 +14,7 @@
     let lookup = $state.raw(null)
 
     const reader = $derived(board.reader)
+    const shortcuts = $derived(board.me.mdt?.shortcuts !== false)
     const limit = $derived(reader?.limit ?? board.prefs.readerLimit ?? 0)
 
     // A lookup owns the entire display until the officer returns to the current live read.
@@ -27,7 +28,14 @@
     const shownSpeed = $derived(speedLabel(active?.speed, reader?.unit))
     const shownSmog = $derived(active?.smog)
     const shownAt = $derived(active?.at)
-    const flags = $derived(active?.flags ?? [])
+    const flags = $derived.by(() => {
+        if (!lookup) return active?.flags ?? []
+        const alerts = []
+        if (lookup.stolen === true) alerts.push({ kind: 'stolen', text: 'Reported stolen', tone: 'red' })
+        const bolo = board.wanted.find(w => w.kind === 'bolo' && w.plate === lookup.plate)
+        if (bolo) alerts.push({ kind: 'bolo', text: `${bolo.stale ? 'Cached BOLO' : 'BOLO'}: ${bolo.text}`, tone: 'red' })
+        return alerts
+    })
     const flagText = $derived(flags.map(f => f.text || f.kind).join(' · '))
     const flagTone = $derived(flags.some(f => f.tone === 'red') ? 'red' : flags.length ? 'amber' : null)
 
@@ -45,11 +53,7 @@
         try {
             const res = await act('plate', plate ? { plate } : {})
             if (res?.plate && board.session === session) {
-                const alerts = []
-                if (res.stolen === true) alerts.push({ kind: 'stolen', text: 'Reported stolen', tone: 'red' })
-                const bolo = board.wanted.find(w => w.kind === 'bolo' && w.plate === res.plate)
-                if (bolo) alerts.push({ kind: 'bolo', text: `${bolo.stale ? 'Cached BOLO' : 'BOLO'}: ${bolo.text}`, tone: 'red' })
-                lookup = Object.freeze({ ...res, flags: alerts, at: Math.floor(Date.now() / 1000 + board.skew) })
+                lookup = Object.freeze({ ...res, at: Math.floor(Date.now() / 1000 + board.skew) })
                 query = res.plate
                 mode = 'scanner'
             }
@@ -74,13 +78,13 @@
             items: [
                 { icon: 'search', label: 'Run plate manually…', disabled: busy, action: () => { mode = 'run' } },
                 { icon: 'car', label: 'Scan vehicle ahead', disabled: busy, action: () => runPlate() },
-                plate && { divider: true },
-                plate && {
+                shortcuts && plate && { divider: true },
+                shortcuts && plate && {
                     icon: 'doc',
                     label: `Open ${plate} in MDT`,
                     action: () => act('openMdt', { kind: 'plate', value: plate }),
                 },
-                ownerCitizenid && {
+                shortcuts && ownerCitizenid && {
                     icon: 'user',
                     label: 'Open owner in MDT',
                     action: () => act('openMdt', { kind: 'person', value: ownerCitizenid }),
@@ -134,7 +138,7 @@
             </div>
             <div class="spread">
                 <button class="inline-action" disabled={busy} onclick={() => runPlate()}>Scan vehicle ahead</button>
-                {#if queryResult}
+                {#if shortcuts && queryResult}
                     {#if queryResult.ownerCitizenid}
                         <button class="inline-action" onclick={() => act('openMdt', { kind: 'person', value: queryResult.ownerCitizenid })}>Owner in MDT</button>
                     {/if}
@@ -159,7 +163,7 @@
                         </div>
                         <div class="sub truncate">{h.model || 'Unknown'} · {h.street || (h.ahead ? 'Ahead' : 'Behind')}</div>
                         <div class="line mt-1">
-                            <button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: h.plate })}>MDT</button>
+                            {#if shortcuts}<button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: h.plate })}>MDT</button>{/if}
                             <button class="inline-action" onclick={() => act('hitCall', { plate: h.plate }, 'Call created')}>Create call</button>
                         </div>
                     </div>
@@ -183,7 +187,7 @@
                 {#if lookup}
                     <div><dt>Owner</dt><dd class="truncate" title={shownOwner}>
                         {#key lookup.ownerCitizenid}
-                            {#if lookup.ownerCitizenid && !driving}
+                            {#if shortcuts && lookup.ownerCitizenid && !driving}
                                 <button class="inline-action truncate" title="Open owner in MDT" onclick={() => act('openMdt', { kind: 'person', value: lookup.ownerCitizenid })}>{shownOwner}</button>
                             {:else}{shownOwner}{/if}
                         {/key}
@@ -216,18 +220,21 @@
                     </div>
                 {/if}
                 {#key shownPlate}
-                    <button
-                        class={['plate-graphic', { flagged: flagTone === 'red', empty: !shownPlate }]}
-                        disabled={!shownPlate}
-                        title={shownPlate ? `Open ${shownPlate} in MDT` : 'No plate scanned'}
-                        onclick={() => act('openMdt', { kind: 'plate', value: shownPlate })}
-                    >
+                    {#snippet plateFace()}
                         <span class="plate-state">San Andreas</span>
                         <span class="plate-num" style:font-size={shownPlate.length > 10 ? Math.max(12, Math.floor(182 / shownPlate.length)) + 'px' : undefined}>{shownPlate || '— — —'}</span>
                         {#if !lookup && (active?.locked || reader?.held)}
                             <span class="plate-lock">LOCKED</span>
                         {/if}
-                    </button>
+                    {/snippet}
+                    {#if shortcuts && shownPlate}
+                        <button class={['plate-graphic', { flagged: flagTone === 'red' }]} title={`Open ${shownPlate} in MDT`}
+                            onclick={() => act('openMdt', { kind: 'plate', value: shownPlate })}>
+                            {@render plateFace()}
+                        </button>
+                    {:else}
+                        <div class={['plate-graphic', { flagged: flagTone === 'red', empty: !shownPlate }]}>{@render plateFace()}</div>
+                    {/if}
                 {/key}
 
                 <div class="plate-time">
@@ -391,7 +398,7 @@
         box-shadow: inset 0 0 0 2px #294964, inset 0 0 0 3px #dce5ef;
         transition: filter 120ms var(--ease);
     }
-    .plate-graphic:not(:disabled):hover { filter: brightness(1.06); }
+    button.plate-graphic:hover { filter: brightness(1.06); }
     .plate-graphic.flagged {
         box-shadow: inset 0 0 0 2px var(--red-dark), inset 0 0 0 3px #dce5ef;
     }

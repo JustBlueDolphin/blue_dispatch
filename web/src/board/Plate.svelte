@@ -7,6 +7,7 @@
     let plate = $state('')
     let result = $state(null)
     let busy = $state(false)
+    const shortcuts = $derived(board.me.mdt?.shortcuts !== false)
 
     async function run(typed) {
         if (busy || (typed && !plate.trim())) return
@@ -40,8 +41,10 @@
         <p><span class="text-muted">Model</span> {result.model ?? 'Unknown'}</p>
         <p><span class="text-muted">Owner</span> {result.owner ?? 'Unknown'}</p>
         {#if result.vin}<p><span class="text-muted">VIN</span> <span class="select-text">{result.vin}</span></p>{/if}
-        {#if result.ownerCitizenid}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'person',value:result.ownerCitizenid})}>Owner in MDT</Button>{/if}
-        <Button size="sm" variant="outline" class="mt-1" onclick={() => act('openMdt', { kind: 'plate', value: result.plate })}>Open in MDT</Button>
+        {#if shortcuts}
+            {#if result.ownerCitizenid}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'person',value:result.ownerCitizenid})}>Owner in MDT</Button>{/if}
+            <Button size="sm" variant="outline" class="mt-1" onclick={() => act('openMdt', { kind: 'plate', value: result.plate })}>Open in MDT</Button>
+        {/if}
     </div>
 {/if}
 
@@ -49,11 +52,16 @@
     <div class="spread sep"><b>Last plates · {board.reads.length}</b><span class="sub">This vehicle</span></div>
     <div class="reads">
         {#each board.reads as row}
-            <button class="line" onclick={()=>act('openMdt',{kind:'plate',value:row.plate})}>
+            {#snippet contents()}
                 <span class="num" style="color:{row.tone?'var(--tone-'+row.tone+')':'var(--text)'}">{row.plate}</span>
                 <span class="truncate flex-1 text-left">{row.model || '—'}</span>
                 <span class="sub">{row.ahead?'Front':'Rear'}</span><span class="num muted">{time(row.at)}</span>
-            </button>
+            {/snippet}
+            {#if shortcuts}
+                <button class="line" onclick={()=>act('openMdt',{kind:'plate',value:row.plate})}>{@render contents()}</button>
+            {:else}
+                <div class="line">{@render contents()}</div>
+            {/if}
         {:else}<p class="sub">No vehicles scanned yet.</p>{/each}
     </div>
     <div class="spread sep"><b>Recent matches</b><span class="sub">{board.prefs.reader?'Reader on':'Reader off'}</span></div>
@@ -63,7 +71,7 @@
             <p>{hit.model || 'Unknown model'} · {hit.ahead?'Ahead':'Behind'}</p>
             <p class="sub">{hit.street} · {hit.text}</p>
             <div class="pairs">
-                <Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:hit.plate})}>Open in MDT</Button>
+                {#if shortcuts}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:hit.plate})}>Open in MDT</Button>{/if}
                 <Button size="sm" onclick={()=>act('hitCall',{plate:hit.plate},'Call created')}>Create call</Button>
             </div>
         </div>
@@ -72,6 +80,6 @@
 
 <style>
     .reads { overflow-y:auto; max-height:224px; }
-    .reads button { width:100%; border-bottom:1px solid var(--border); padding:9px 4px; }
+    .reads .line { width:100%; border-bottom:1px solid var(--border); padding:9px 4px; }
     .reads button:hover { background:var(--surface-hover); }
 </style>

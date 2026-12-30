@@ -205,7 +205,7 @@ function response.edit(v, data)
     if changed(c, data) then return fail('Call changed, open it again') end
     local p, changes = nil, {}
     if data.x ~= nil or data.y ~= nil or data.place ~= nil then
-        if not v.canAssign then return fail('Only supervisors and dispatch can move calls') end
+        if not v.canAssign then return fail('You need dispatch permission to move calls') end
         if data.place ~= 'map' and data.place ~= 'waypoint' then return fail('Choose a map location') end
         p = policy.place(data.x, data.y)
         if not p or c.follows or c.tracker then return fail('Cannot move this call there') end

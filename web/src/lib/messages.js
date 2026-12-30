@@ -123,9 +123,38 @@ export function expireNotifications(b, now) {
 }
 
 // Store display-only notices for this shift. Never replay a stale action from the archive.
-function remember(b, title, body) {
+function remember(b, title, body, sources) {
     const at = Date.now() / 1000 + b.skew
-    b.notices = [{ at, title, body }, ...b.notices].slice(0, 50)
+    const notice = { at, title, body }
+    if (sources?.length) notice.sources = sources
+    b.notices = [notice, ...b.notices].slice(0, 50)
+}
+
+const sourceFor = { bolo: 'bulletins', warrant: 'plateFlags', licence: 'plateFlags' }
+const allowed = (b, row) => b.me?.mdt?.[sourceFor[row.kind]] !== false
+function cleanRead(b, row) {
+    if (row.boloModel && b.me?.mdt?.bulletins === false) row = { ...row, model: null, boloModel: false }
+    return b.me?.mdt?.[row.source] === false ? { ...row, source: null, tone: null } : row
+}
+function cleanHit(b, hit) {
+    const row = cleanRead(b, hit)
+    if (!row.reasons) return row
+    const reasons = list(row.reasons).filter(reason => allowed(b, reason))
+    return { ...row, reasons, text: reasons.map(reason => reason.text).join('. ') }
+}
+
+// A locked row or open popup may outlive the resource that supplied its flags.
+function removeDisabled(b) {
+    const mdt = b.me?.mdt
+    if (mdt?.bulletins !== false && mdt?.plateFlags !== false) return
+    if (mdt.bulletins === false) b.wanted = b.wanted.filter(w => allowed(b, w))
+    for (const row of [b.reader?.front, b.reader?.rear]) {
+        if (row) row.flags = row.flags.filter(flag => allowed(b, flag))
+    }
+    b.reads = b.reads.map(row => cleanRead(b, row))
+    b.hits = b.hits.filter(hit => allowed(b, hit)).map(hit => cleanHit(b, hit))
+    if (b.hit) b.hit = allowed(b, b.hit) ? cleanHit(b, b.hit) : null
+    b.notices = b.notices.filter(n => !n.sources?.some(source => mdt[source] === false))
 }
 
 function reset(b) {
@@ -142,6 +171,7 @@ export function receive(b, action, payload) {
             b.positionReader = false
             if (!b.me && data.me?.service === 'hospital') b.side = 'beds'
             b.me = data.me ?? null
+            removeDisabled(b)
             b.skew = data.now ? data.now - Date.now() / 1000 : 0
             b.prefs = { ...b.prefs, muted: data.muted ?? b.prefs.muted, ...data.prefs }
             if (!b.prefs.reader) { b.reader = null; b.hit = null }
@@ -152,11 +182,14 @@ export function receive(b, action, payload) {
             b.outcomes = groups(data.outcomes)
             break
         }
-        case 'me':
+        case 'me': {
             if (!b.me || !data.citizenid) break
             if (data.citizenid !== b.me.citizenid || (data.service && data.service !== b.me.service)) reset(b)
+            const previous = b.me?.mdt
             b.me = { ...b.me, ...data }
+            if (previous?.bulletins !== b.me.mdt?.bulletins || previous?.plateFlags !== b.me.mdt?.plateFlags) removeDisabled(b)
             break
+        }
         case 'prefs':
             b.prefs = { ...b.prefs, ...data }
             if (!b.prefs.reader) { b.reader = null; b.positionReader = false; b.hit = null }
@@ -164,12 +197,12 @@ export function receive(b, action, payload) {
         case 'reader':
             b.reader = null
             if (data.shown && b.me?.service==='police' && b.prefs.reader) {
-                const row = r => r?.plate ? { ...r, flags: list(r.flags), smog: r.smog?.value != null ? r.smog : null } : null
+                const row = r => r?.plate ? { ...r, flags: list(r.flags).filter(flag => allowed(b, flag)), smog: r.smog?.value != null ? r.smog : null } : null
                 b.reader = { ...data, front: row(data.front), rear: row(data.rear) }
             } else b.positionReader = false
             break
         case 'reads':
-            b.reads = b.me?.service==='police' ? list(data).filter(r=>r?.plate).slice(0,20) : []
+            b.reads = b.me?.service==='police' ? list(data).filter(r=>r?.plate).slice(0,20).map(row => cleanRead(b, row)) : []
             break
         case 'visible':
             b.shown = !!data.shown
@@ -218,7 +251,7 @@ export function receive(b, action, payload) {
         case 'radio': b.radio = by(data, 'channel'); break
         case 'beds': updateBeds(b, data); break
         case 'admin': b.positionReader = false; b.admin = settings(data, b.alertKinds); break
-        case 'wanted': b.wanted = list(data); break
+        case 'wanted': b.wanted = list(data).filter(row => allowed(b, row)); break
         case 'popup':
             if (b.me && visible(b, data)) {
                 const popup = { ...normCall(data), expires: Date.now() + (+data.seconds || 8) * 1000 }
@@ -234,10 +267,12 @@ export function receive(b, action, payload) {
             else b.popups = b.popups.filter(p => p.id !== data.id)
             break
         case 'hit':
-            if (b.me && b.prefs.reader && data.plate) {
-                remember(b, 'Plate alert · ' + data.plate, [data.street, data.text].filter(Boolean).join(' · '))
-                b.hits = [data, ...b.hits].slice(0, 10)
-                b.hit = { ...data, expires: Date.now() + 8000 }
+            if (b.me && b.prefs.reader && data.plate && allowed(b, data)) {
+                const hit = cleanHit(b, data)
+                const sources = (hit.reasons ?? [hit]).map(reason => sourceFor[reason.kind]).filter(Boolean)
+                remember(b, 'Plate alert · ' + hit.plate, [hit.street, hit.text].filter(Boolean).join(' · '), sources)
+                b.hits = [hit, ...b.hits].slice(0, 10)
+                b.hit = { ...hit, expires: Date.now() + 8000 }
             }
             break
         case 'hitClear':

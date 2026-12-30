@@ -15,6 +15,7 @@
     import Beds from './Beds.svelte'
 
     const me = $derived(board.me)
+    const wantedLabel = $derived(me.mdt?.bulletins === false ? 'Wanted vehicles' : 'Wanted & BOLOs')
     let jobFilter = $state('all')
     let { drawer = $bindable(''), driving = false } = $props()
     let actionButton = $state()
@@ -96,7 +97,7 @@
                 me.service === 'ems' && { icon: 'medical', label: 'Hospital transport…', active: drawer === 'transport', action: () => toggleDrawer('transport') },
                 me.canAssign && { icon: 'megaphone', label: 'Broadcast to units…', active: drawer === 'broadcast', action: () => toggleDrawer('broadcast') },
                 { divider: true },
-                me.plate && !board.console && { icon: 'wanted', label: 'Wanted & BOLOs', active: drawer === 'wanted', action: () => toggleDrawer('wanted') },
+                me.plate && !board.console && { icon: 'wanted', label: wantedLabel, active: drawer === 'wanted', action: () => toggleDrawer('wanted') },
                 (board.beds || me.service === 'hospital') && { icon: 'beds', label: 'Hospital beds', active: drawer === 'beds', action: () => toggleDrawer('beds') },
                 { icon: 'gear', label: 'Alert preferences', hint: 'Display', active: board.personal, action: () => toggleDrawer('prefs') },
                 { divider: true },
@@ -196,7 +197,7 @@
                 callItems.length && { divider: true, label: 'Linked calls' },
                 ...callItems,
                 { divider: true },
-                {
+                me.mdt?.shortcuts !== false && {
                     icon: 'user',
                     label: 'Open profile in MDT',
                     valid: currentUnit,
@@ -378,7 +379,7 @@
                 </div>
                 <Button size="sm" disabled={sending || !text.trim()} onclick={broadcast}>{sending ? 'Sending…' : 'Send broadcast'}</Button>
             {:else if drawer === 'wanted'}
-                <div class="spread drawer-head"><span class="section-title">Wanted & BOLOs</span><button class="inline-action" onclick={closeDrawer}>Close</button></div>
+                <div class="spread drawer-head"><span class="section-title">{wantedLabel}</span><button class="inline-action" onclick={closeDrawer}>Close</button></div>
                 <div class="scroll"><Wanted compact /></div>
             {:else if drawer === 'beds'}
                 <div class="spread drawer-head"><span class="section-title">Hospital beds</span><button class="inline-action" onclick={closeDrawer}>Close</button></div>

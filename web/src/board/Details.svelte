@@ -224,7 +224,7 @@
                 {call.vehicle.colour || ''} {call.vehicle.model || ''}
                 {#if call.vehicle.stolen}<b class="error">Stolen</b>{/if}
             </span>
-            {#if !inline && call.vehicle.plate && me.plate}
+            {#if !inline && call.vehicle.plate && me.plate && me.mdt?.shortcuts !== false}
                 <button class="inline-action" onclick={() => act('openMdt', { kind: 'plate', value: call.vehicle.plate })}>Open in MDT</button>
             {/if}
         </div>
@@ -358,7 +358,7 @@
     {/if}
 
     {#if inline}
-        <div class="drawer-hint">Right-click call for more actions (Edit, Backup, MDT, Close)</div>
+        <div class="drawer-hint">Right-click the call for more actions</div>
     {:else}
         <div class="sep line flex-wrap">
             {#if call.canEdit}
@@ -369,8 +369,8 @@
                 {#if me.canAssign && others.length}<Button size="sm" variant="outline" onclick={() => show('merge')}>Merge</Button>{/if}
                 <Button size="sm" variant="danger" onclick={() => show('close')}>Close call</Button>
             {/if}
-            {#if me.plate}<Button size="sm" variant="subtle" onclick={() => act('openMdt', { kind: 'report', value: id, callId: id })}>MDT report</Button>{/if}
-            {#if ['ems', 'hospital'].includes(me.service)}<Button size="sm" variant="outline" onclick={() => act('openMdt', { kind: 'medical', callId: id })}>Treatment in MDT</Button>{/if}
+            {#if me.plate && me.mdt?.reports !== false}<Button size="sm" variant="subtle" onclick={() => act('openMdt', { kind: 'report', value: id, callId: id })}>MDT report</Button>{/if}
+            {#if ['ems', 'hospital'].includes(me.service) && me.mdt?.medical !== false}<Button size="sm" variant="outline" onclick={() => act('openMdt', { kind: 'medical', callId: id })}>Treatment in MDT</Button>{/if}
         </div>
     {/if}
 </div>

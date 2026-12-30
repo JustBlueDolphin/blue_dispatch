@@ -193,17 +193,30 @@ RegisterNetEvent('blue_dispatch:client:positions', function(positions, sources)
     if shown or console then send('positions', positions) end
 end)
 
+local function hitEnabled(kind)
+    local mdt = state.me.mdt
+    if kind == 'bolo' then return not mdt or mdt.bulletins ~= false end
+    if kind == 'warrant' or kind == 'licence' then return not mdt or mdt.plateFlags ~= false end
+    return true
+end
+
 RegisterNetEvent('blue_dispatch:client:panel', function(name, data)
     if not state.onDuty then return end
     if name == 'config' then return configure(data) end
-    if name == 'me' then state.me = data end
+    if name == 'me' then
+        state.me = data
+        if lastHit and not hitEnabled(lastHit.kind) then
+            lastHit = nil
+            clearHit(hitPopup)
+        end
+    end
     if name == 'units' then units.roster(data) end
     if name == 'hit' then
-        if not state.prefs.reader or state.me.service ~= 'police' or not data.plate then return end
-        lastHit = data.plate
+        if not state.prefs.reader or state.me.service ~= 'police' or not data.plate or not hitEnabled(data.kind) then return end
+        lastHit = { plate = data.plate, kind = data.kind }
         hitId = hitId + 1
         data.hitId = hitId
-        local popup = { hitId = hitId, plate = lastHit, untilAt = GetGameTimer() + 8000, hold = 'hitCall' }
+        local popup = { hitId = hitId, plate = data.plate, untilAt = GetGameTimer() + 8000, hold = 'hitCall' }
         held, hitPopup = nil, popup
         SetTimeout(8000, function() clearHit(popup) end)
         if not data.street or data.street == '' then street(data) end
@@ -284,7 +297,7 @@ end
 
 bind('hit', 'Call in latest plate hit', '', function()
     if hitPopup then return callInHit(hitPopup) end
-    if lastHit then field('hitCall', { plate = lastHit }) end
+    if lastHit then field('hitCall', { plate = lastHit.plate }) end
 end)
 
 -- G always routes a call. Only J can be claimed by a newer plate alert.
@@ -478,14 +491,20 @@ on('plate', function(data)
     return act('plate', { netId = netId })
 end)
 
+local mdtFeature = { plate = 'shortcuts', person = 'shortcuts', report = 'reports', medical = 'medical' }
+local function canOpenMdt(kind)
+    local mdt = state.me and state.me.mdt
+    return state.onDuty and mdt and mdt[mdtFeature[kind]] == true
+end
+
 on('openMdt', function(data)
     if GetResourceState('blue_mdt') ~= 'started' then return { ok = false, error = 'The MDT is off' } end
-    local result = act('openMdt', data)
-    if not result.ok then return result end
+    if not canOpenMdt(data.kind) then return { ok = false, error = 'This MDT shortcut is unavailable' } end
     local page
     if data.kind == 'plate' then
-        local plate = policy.text(data.value, 17)
-        if not plate or #plate > 16 then return { ok = false, error = 'Select a valid plate' } end
+        local plate = policy.text(data.value, 9)
+        if not plate then return { ok = false, error = 'Select a valid plate' } end
+        if #plate > 8 then return { ok = false, error = 'The MDT accepts plates up to 8 characters' } end
         page = { page = 'vehicle', params = { plate = plate } }
     elseif data.kind == 'report' and data.callId then
         page = { page = 'report-new', params = { call = tonumber(data.callId) } }
@@ -493,6 +512,11 @@ on('openMdt', function(data)
         page = { page = 'medical', params = { call = tonumber(data.callId) } }
     else
         page = { page = data.kind, params = { id = data.value } }
+    end
+    local result = act('openMdt', data)
+    if not result.ok then return result end
+    if not canOpenMdt(data.kind) or GetResourceState('blue_mdt') ~= 'started' then
+        return { ok = false, error = 'This MDT shortcut is unavailable' }
     end
     adminOpen = false
     setVisible(false, false)

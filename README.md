@@ -6,6 +6,12 @@ A FiveM dispatch HUD and full-screen CAD console for Police, EMS, Hospital and D
 
 [Download blue_dispatch.zip](https://github.com/JustBlueDolphin/blue_dispatch/releases/latest/download/blue_dispatch.zip) · [Installation](#installation) · [Controls & commands](#controls--commands) · [NUI & Server Contract](docs/CONTRACT.md)
 
+## Pairing and radar
+
+Use [the pairing guide](docs/PAIRING.md) to connect **blue_mdt 0.5.0**, select individual links or give another server resource access to scoped call data. Dispatch runs independently by default. Shared MDT permissions are opt-in.
+
+The speed radar and plate reader are built into [client/reader.lua](client/reader.lua). Enable **/dispatchadmin → Operations → Plate reader**. On duty in either front seat of a police emergency vehicle, use `[` to toggle scanning and `]` to hold or release both rows. The radar works without an MDT.
+
 ## Preview
 
 ### Earlier walkthrough · v2.0.0
@@ -88,11 +94,11 @@ If a save is pending, check the call before repeating the action. Dispatch retri
 
 ## Optional integrations
 
-All optional integrations are detected automatically at runtime via `GetResourceState`:
+Optional resources are detected at runtime. Configure MDT links in [shared/config.lua](shared/config.lua).
 
 | Resource | What it enables |
 | --- | --- |
-| `blue_mdt` | Open vehicles, people, reports, and medical records directly from dispatch; live BOLO and warrant/licence plate flags |
+| `blue_mdt` | Open people, vehicles and treatment. Share reports, responder lists and call updates. View the CAD map in the tablet. Use optional role checks, BOLOs and registered-owner flags on clean Qbox or a compatible VIN registry. |
 | `blue_vin` | VIN-backed plate checks, stolen vehicle hits, and VIN inspection alerts (falls back to stock Qbox `player_vehicles` if absent) |
 | `mm_radio` | Dual-slot radio tuning from Radio Channels & Units (falls back to single-channel `pma-voice` if absent) |
 | `pma-voice` | Single-channel radio tuning when `mm_radio` is not installed |
@@ -125,7 +131,8 @@ All keybinds are registered through `ox_lib` and can be remapped in FiveM's Key 
 
 - `exports.blue_dispatch:Alert({ service, code, title, coords, priority?, description?, radius?, vehicle?, shared?, key? })` — creates a call from a resource trusted for that service in `/dispatchadmin`.
 - `exports.blue_dispatch:Tracker({ key, coords, plate?, model?, colour?, stop? })` — creates or updates a live moving GPS tracker call.
-- `exports.blue_dispatch:GetCall(id)` / `exports.blue_dispatch:GetCalls(filter)` — read-only call queries for external resources such as `blue_mdt`.
+- `exports.blue_dispatch:GetMdtBoard(src)`, `GetCallFor(src, id)` and `GetCallUpdates(src, id)` return data for an eligible viewer. [Enable the relevant reader options](docs/PAIRING.md#viewer-access-for-other-resources) before using these from another resource.
+- `exports.blue_dispatch:GetCall(id)` / `exports.blue_dispatch:GetCalls(filter)` are unscoped, server-only queries. Keep them out of client callbacks.
 - `exports.blue_dispatch:SetStatus(src, value)` / `exports.blue_dispatch:OnDuty()` — query or update on-duty unit state.
 
 See [docs/CONTRACT.md](docs/CONTRACT.md) for the full NUI message and callback specification.

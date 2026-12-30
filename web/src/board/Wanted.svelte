@@ -15,14 +15,17 @@
     let { compact = false } = $props()
     let query = $state('')
     let kind = $state('all')
+    const bulletins = $derived(board.me.mdt?.bulletins !== false)
+    const shortcuts = $derived(board.me.mdt?.shortcuts !== false)
+    const filter = $derived(bulletins ? kind : 'stolen')
     const stale = $derived(status?.session === board.session ? status.sources : {})
-    const unavailable = $derived(['bolo','stolen'].filter(source => stale[source] != null && (kind === 'all' || kind === source)))
-    const rows = $derived(board.wanted.filter(w=>(kind==='all' || w.kind===kind) &&
+    const unavailable = $derived(['bolo','stolen'].filter(source => stale[source] != null && (filter === 'all' || filter === source)))
+    const rows = $derived(board.wanted.filter(w=>(filter==='all' || w.kind===filter) &&
         [w.plate,w.model,w.name,w.text].join(' ').toLowerCase().includes(query.trim().toLowerCase())))
 </script>
 
 {#snippet record(w)}
-    {#if w.plate}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:w.plate})}>Open in MDT<span class="sr-only"> {w.plate}</span></Button>{/if}
+    {#if shortcuts && w.plate}<Button size="sm" variant="outline" onclick={()=>act('openMdt',{kind:'plate',value:w.plate})}>Open in MDT<span class="sr-only"> {w.plate}</span></Button>{/if}
 {/snippet}
 {#snippet flag(w)}
     <Status tone={w.kind==='stolen'?'red':'amber'} label={w.kind==='stolen'?'Stolen':'BOLO'}/>
@@ -33,7 +36,7 @@
     {#if !compact}<h2 class="title">Wanted vehicles · {rows.length}</h2>{/if}
     <div class={compact ? 'stack' : 'filters'}>
         <Input label="Find a vehicle" placeholder="Plate, model or description" bind:value={query}/>
-        <Segmented label="Alert type" options={[{value:'all',label:'All'},{value:'bolo',label:'BOLO'},{value:'stolen',label:'Stolen'}]} bind:value={kind}/>
+        {#if bulletins}<Segmented label="Alert type" options={[{value:'all',label:'All'},{value:'bolo',label:'BOLO'},{value:'stolen',label:'Stolen'}]} bind:value={kind}/>{/if}
     </div>
     {#each unavailable as source}
         <p class="stale" role="status">
@@ -53,9 +56,9 @@
         {/each}
     {:else}
         <div class="scroll"><table class="data">
-            <thead><tr><th>Alert</th><th>Plate</th><th>Vehicle</th><th>Details</th><th>Reported by</th><th>Added</th><th></th></tr></thead>
+            <thead><tr><th>Alert</th><th>Plate</th><th>Vehicle</th><th>Details</th><th>Reported by</th><th>Added</th>{#if shortcuts}<th></th>{/if}</tr></thead>
             <tbody>{#each rows as w (w)}
-                <tr><td>{@render flag(w)}</td><td class="num">{w.plate || '—'}</td><td>{w.model || w.name || '—'}</td><td>{w.text}</td><td>{w.by || (w.mdt?'MDT':'Vehicle register')}</td><td>{dateTime(w.created)}</td><td>{@render record(w)}</td></tr>
+                <tr><td>{@render flag(w)}</td><td class="num">{w.plate || '—'}</td><td>{w.model || w.name || '—'}</td><td>{w.text}</td><td>{w.by || (w.mdt?'MDT':'Vehicle register')}</td><td>{dateTime(w.created)}</td>{#if shortcuts}<td>{@render record(w)}</td>{/if}</tr>
             {/each}</tbody>
         </table></div>
     {/if}

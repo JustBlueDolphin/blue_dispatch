@@ -1,4 +1,4 @@
--- Fixed lists the code relies on. Anything an owner would change lives in the settings page (DB), not here.
+-- Runtime options are in /dispatchadmin. Resource links are configured here.
 local function outcomes(values)
     local list = {}
     for value in values:gmatch('%w+') do
@@ -8,6 +8,22 @@ local function outcomes(values)
 end
 
 return {
+    -- Optional server links. See docs/PAIRING.md. Restart after changing.
+    mdt = {
+        enabled = true,
+        permissions = 'local', -- 'required' also requires blue_mdt and cad.view / cad.assign
+        shortcuts = true,
+        reports = true,
+        syncUpdates = true,
+        medical = true,
+        beds = true,
+        liveBoard = true,
+        status = true,
+        callsigns = true,
+        bulletins = true,
+        plateFlags = true,
+        plateHitEvent = false, -- opt in to local notifications for other server resources
+    },
     outcomes = {
         police = outcomes('arrest citation warning report unfounded gone other'),
         ems = outcomes('treated transported refused unfounded gone other'),

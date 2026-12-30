@@ -10,6 +10,14 @@ local beds = require 'server.beds'
 local unitsApi = require 'server.units'
 local log = require 'server.log'
 local board = {}
+board.mdt = require('server.mdtOptions').effective
+local latestUnits, latestPositions, sampledAt
+
+-- The normal tick handles arrivals and incapacity. Tablet reads must never trigger either.
+function board.mdtSnapshot()
+    if not sampledAt or os.time() - sampledAt > 6 then return end
+    return latestUnits, latestPositions
+end
 local wanted = {}
 local nextWanted = 0
 local VERIFY_GRACE <const> = 30 -- seconds to recover the same unit after a Qbox failure
@@ -31,6 +39,7 @@ function board.me(v)
         citizenid = v.citizenid, name = v.name, callsign = v.callsign, service = v.service,
         status = viewers.displayStatus(v), admin = viewers.isAdmin(v), plate = v.service == 'police' or v.service == 'dispatch',
         channel = ch, channel2 = ch2, grade = v.grade, canAssign = v.canAssign,
+        mdt = board.mdt(),
         group = unitsApi.groupOf(v.citizenid) or false,
     }
 end
@@ -248,6 +257,7 @@ local function tick()
     reconcile()
     calls.tick(os.time())
     local units, counts, positions, sources = unitsApi.snapshot()
+    latestUnits, latestPositions, sampledAt = units, positions, os.time()
     local reader = counts.police + counts.dispatch > 0 and require 'server.reader'
     if reader and os.time() >= nextWanted then
         nextWanted = os.time() + 60

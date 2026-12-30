@@ -1,4 +1,5 @@
 -- One list for the board and the reader. A BOLO without a plate is for people looking at the board only.
+local config = require 'shared.config'
 local policy = require 'shared.policy'
 local settings = require 'server.settings'
 local viewers = require 'server.viewers'
@@ -21,10 +22,11 @@ local function stolenList()
         ORDER BY stolen_at DESC, vehicle_id]])
 end
 
-local feeds = {
-    { kind = 'stolen', resource = 'blue_vin', read = stolenList, rows = {}, due = 0 },
-    { kind = 'bolo', resource = 'blue_mdt', read = function() return exports.blue_mdt:ActiveBolos() end, rows = {}, due = 0 },
+local stolenFeed = { kind = 'stolen', resource = 'blue_vin', read = stolenList, rows = {}, due = 0 }
+local bulletinFeed = {
+    kind = 'bolo', resource = 'blue_mdt', read = function() return exports.blue_mdt:ActiveBolos() end, rows = {}, due = 0,
 }
+local feeds = { stolenFeed, bulletinFeed }
 local wanted, stale, bolos, stolen = {}, {}, {}, {}
 local plates, crews, recent, rates = {}, {}, {}, {}
 
@@ -117,14 +119,67 @@ local function retry()
     end)
 end
 
+local bulletins, plateFlags
+local sourceFor = { bolo = 'bulletins', warrant = 'plateFlags', licence = 'plateFlags' }
+
+local function removeDisabled(mdt)
+    for _, crew in pairs(crews) do
+        crew.last = {}
+        for _, read in ipairs(crew.reads) do
+            if mdt[read.source] == false then read.tone, read.source = nil, nil end
+            if read.boloModel and not bulletins then read.model, read.boloModel = nil, nil end
+        end
+    end
+    for _, seen in pairs(recent) do
+        for i = #seen.hits, 1, -1 do
+            local hit = seen.hits[i]
+            if mdt[sourceFor[hit.kind]] == false then
+                table.remove(seen.hits, i)
+            else
+                if hit.boloModel and not bulletins then hit.model, hit.boloModel = nil, nil end
+                if hit.reasons then
+                    local kept, texts = {}, {}
+                    for _, reason in ipairs(hit.reasons) do
+                        if mdt[sourceFor[reason.kind]] ~= false then
+                            kept[#kept + 1], texts[#texts + 1] = reason, reason.text
+                        end
+                    end
+                    hit.reasons, hit.text = kept, table.concat(texts, '. ')
+                end
+            end
+        end
+    end
+end
+
+-- The board also calls this between scans. Invalidate in-flight lookups without dropping the
+-- VIN feed, patrol history or hit cooldowns. Only reload a re-enabled source from a fresh query.
+local function syncMdt()
+    local mdt = require('server.board').mdt()
+    if bulletins == mdt.bulletins and plateFlags == mdt.plateFlags then return end
+    local revoked = bulletins and not mdt.bulletins or plateFlags and not mdt.plateFlags
+    if plateFlags ~= mdt.plateFlags then plates = {} end
+    if bulletins and not mdt.bulletins then
+        bulletinFeed.rows, bulletinFeed.busy, bulletinFeed.lastGood = {}, nil, nil
+        bulletinFeed.due, stale.bolo = 0, nil
+        publish()
+    elseif bulletins == false and mdt.bulletins then
+        retry()
+    end
+    bulletins, plateFlags = mdt.bulletins, mdt.plateFlags
+    if revoked then removeDisabled(mdt) end
+end
+
 function reader.wantedStatus()
+    syncMdt()
     return stale
 end
 
 function reader.wanted()
-    local changed = false
-    for _, feed in ipairs(feeds) do
-        if refresh(feed, os.time()) then changed = true end
+    local changed = refresh(stolenFeed, os.time())
+    syncMdt()
+    if bulletins and refresh(bulletinFeed, os.time()) then
+        syncMdt()
+        changed = true
     end
     if changed then
         publish()
@@ -161,7 +216,8 @@ local function lookup(plate, now)
         entry.unavailable = true
         entry.expires = now + 5
     end
-    if started('blue_mdt') then
+    syncMdt()
+    if plateFlags and plates[plate] == entry then
         local ok, result = pcall(function() return exports.blue_mdt:PlateFlags(plate) end)
         if ok and type(result) == 'table' then
             registered = registered or type(result.owner) == 'string' and result.owner ~= ''
@@ -190,14 +246,14 @@ local function details(plate, entry)
         flags[#flags + 1] = { kind = kind, text = text, tone = tone }
         if kind ~= 'smog' then reasons[#reasons + 1] = text end
     end
-    local bolo = bolos[plate]
+    local bolo = bulletins and bolos[plate]
     if entry.stolen and started('blue_vin') then
         add('stolen', 'Reported stolen', 'red')
     elseif entry.unavailable and stolen[plate] and stale.stolen then
         add('stolen', 'Cached stolen report. Verify status', 'red')
     end
     if bolo then add('bolo', (bolo.stale and 'Cached BOLO: ' or 'BOLO: ') .. bolo.text, 'red') end
-    if started('blue_mdt') then
+    if plateFlags then
         for _, flag in ipairs(entry.flags) do add(flag.kind, flag.text, flag.tone) end
     end
     local smog = started('blue_mechanic') and entry.smog or nil
@@ -273,6 +329,7 @@ local function notify(src, cid, hit)
 end
 
 function reader.lastHit(src, plate)
+    syncMdt()
     local seen = recent[src]
     local unit = seen and viewers.resolve(src)
     if not unit or unit.service ~= 'police' or unit.citizenid ~= seen.cid then return end
@@ -306,6 +363,7 @@ RegisterNetEvent('blue_dispatch:server:readHistory', function()
     if not car or not emergency(car) then return end
     local current, character = policeCar(src)
     if current ~= car or cid ~= character then return end
+    syncMdt()
     TriggerClientEvent('blue_dispatch:client:reads', src, NetworkGetNetworkIdFromEntity(car), crews[car] and crews[car].reads or {})
 end)
 
@@ -328,6 +386,8 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
     if current ~= car or character ~= cid then return end
     local actual, vehicle, p, ahead = target(car, netId)
     if actual ~= plate or vehicle ~= entity then return end
+    syncMdt()
+    if plates[plate] ~= entry then return end
     now = os.time()
     local flags, tone, smog, alarm, text, fallback = details(plate, entry)
     local crew = crews[car] or { reads = {}, hits = {}, last = {} }
@@ -336,10 +396,12 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
     local read
     if not previous or previous.plate ~= plate or previous.tone ~= tone or now - previous.seen > 3 then
         local info = viewers.core('GetVehiclesByHash', GetEntityModel(vehicle))
-        read = { plate = plate, model = info and policy.text(info.name, 60) or fallback, ahead = ahead, at = now, tone = tone }
+        local model = info and policy.text(info.name, 60)
+        read = { plate = plate, model = model or fallback, ahead = ahead, at = now, tone = tone,
+            source = sourceFor[alarm], boloModel = not model and fallback and true or nil }
         table.insert(crew.reads, 1, read)
         crew.reads[21] = nil
-        crew.last[ahead] = { plate = plate, tone = tone, model = read.model }
+        crew.last[ahead] = { plate = plate, tone = tone, model = read.model, boloModel = read.boloModel }
     end
     crew.last[ahead].seen = now
 
@@ -348,8 +410,16 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
         crew.hits[plate] = now + 180
         hit = {
             plate = plate, model = crew.last[ahead].model, kind = alarm, text = text,
+            boloModel = crew.last[ahead].boloModel,
             x = p.x, y = p.y, z = p.z, street = '', at = now, ahead = ahead,
         }
+        -- Preserve independent reasons only for hits spanning multiple sources.
+        if flags[2] and sourceFor[flags[2].kind] and sourceFor[flags[2].kind] ~= sourceFor[alarm] then
+            hit.reasons = {}
+            for _, flag in ipairs(flags) do
+                if flag.kind ~= 'smog' then hit.reasons[#hit.reasons + 1] = { kind = flag.kind, text = flag.text } end
+            end
+        end
     end
     local remaining = alarm and math.max(0, (crew.hits[plate] or 0) - now - 165) or 0
     local carId = NetworkGetNetworkIdFromEntity(car)
@@ -368,6 +438,9 @@ RegisterNetEvent('blue_dispatch:server:readPlate', function(netId)
             end
         end
     end
+    if hit and config.mdt and config.mdt.plateHitEvent == true then
+        TriggerEvent('blue_dispatch:server:plateHit', src, { plate = hit.plate, time = hit.at, kind = hit.kind })
+    end
 end)
 
 AddEventHandler('playerDropped', function()
@@ -379,6 +452,10 @@ local function resourceChanged(name)
     for _, feed in ipairs(feeds) do
         if name == feed.resource then
             plates = {}
+            if feed == bulletinFeed then
+                syncMdt()
+                if not bulletins then return end
+            end
             feed.busy, feed.expected, feed.due = nil, true, 0
             stale[feed.kind] = feed.lastGood or 0
             publish()
